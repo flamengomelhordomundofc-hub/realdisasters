@@ -1,0 +1,129 @@
+name: Compilar Mod RealDisasters 1.20.1
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar codigo do repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Gerar recursos, traducoes e textura 16x16 do item
+        run: |
+          python3 - << 'EOF'
+          import os, json, struct, zlib
+
+          os.makedirs("src/main/resources/assets/realdisasters/lang", exist_ok=True)
+          os.makedirs("src/main/resources/assets/realdisasters/models/item", exist_ok=True)
+          os.makedirs("src/main/resources/assets/realdisasters/textures/item", exist_ok=True)
+
+          with open("src/main/resources/pack.mcmeta", "w", encoding="utf-8") as f:
+              json.dump({
+                  "pack": {
+                      "description": "Desastres Naturais Realistas 1.20.1",
+                      "pack_format": 15
+                  }
+              }, f, indent=2)
+
+          pt_br = {
+              "item.realdisasters.disaster_controller": "Controlador de Desastres Naturais",
+              "itemGroup.realdisasters": "Desastres Naturais Realistas",
+              "entity.realdisasters.disaster": "Desastre Natural"
+          }
+          with open("src/main/resources/assets/realdisasters/lang/pt_br.json", "w", encoding="utf-8") as f:
+              json.dump(pt_br, f, indent=2, ensure_ascii=False)
+
+          en_us = {
+              "item.realdisasters.disaster_controller": "Natural Disaster Controller",
+              "itemGroup.realdisasters": "Realistic Natural Disasters",
+              "entity.realdisasters.disaster": "Natural Disaster"
+          }
+          with open("src/main/resources/assets/realdisasters/lang/en_us.json", "w", encoding="utf-8") as f:
+              json.dump(en_us, f, indent=2)
+
+          with open("src/main/resources/assets/realdisasters/models/item/disaster_controller.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "parent": "minecraft:item/handheld",
+                  "textures": {
+                      "layer0": "realdisasters:item/disaster_controller"
+                  }
+              }, f, indent=2)
+
+          # Gera textura 16x16 RGBA em pixel art (Cajado/Orbe de Tempestade e Cataclismos)
+          palette = {
+              '.': (0, 0, 0, 0),
+              'O': (28, 30, 38, 255),      # Borda obsidiana
+              'G': (218, 172, 62, 255),    # Ouro escuro
+              'Y': (255, 224, 108, 255),   # Ouro brilhante
+              'S': (68, 78, 92, 255),      # Haste metalica
+              'L': (112, 126, 145, 255),   # Brilho metalico
+              'D': (16, 62, 88, 255),      # Oceano profundo
+              'C': (48, 168, 205, 255),    # Turquesa ciclone
+              'W': (235, 250, 255, 255),   # Nucleo branco nuvem
+              'R': (225, 72, 24, 255),     # Fogo meteoro
+              'F': (255, 168, 42, 255),    # Plasma laranja
+          }
+
+          art = [
+              "......OOOO......",
+              "....OOGYYGOO....",
+              "...OGYCCWWYGO...",
+              "..OGYCCWFFWYGO..",
+              "..OGDDWWFRFWGO..",
+              "..OGDCCWFRCCGO..",
+              "..OGYDDCCDDYGO..",
+              "...OGYDDDDYGO...",
+              "....OOGYYGOO....",
+              "......OGGO......",
+              ".....OSLLSO.....",
+              "......OSLO......",
+              ".....OSLLSO.....",
+              "......OSLO......",
+              ".....OOGGOO.....",
+              "......OOOO......",
+          ]
+
+          raw = bytearray()
+          for row in art:
+              raw.append(0)
+              for ch in row:
+                  raw.extend(palette[ch])
+
+          def make_chunk(chunk_type, data):
+              crc = zlib.crc32(chunk_type + data) & 0xffffffff
+              return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+          ihdr = struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0)
+          png = b"\x89PNG\r\n\x1a\n"
+          png += make_chunk(b"IHDR", ihdr)
+          png += make_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+          png += make_chunk(b"IEND", b"")
+
+          with open("src/main/resources/assets/realdisasters/textures/item/disaster_controller.png", "wb") as f:
+              f.write(png)
+          print("Recursos e textura gerados com sucesso!")
+          EOF
+
+      - name: Compilar Mod Forge 1.20.1
+        run: gradle build --no-daemon --stacktrace
+
+      - name: Disponibilizar arquivo .jar pronto para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealDisasters-1.20.1-Forge
+          path: build/libs/*.jar
