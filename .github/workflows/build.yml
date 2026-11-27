@@ -1,4 +1,4 @@
-name: Compilar Mod RealDisasters 1.20.1
+name Compilar Mod RealDisasters 1.20.1
 
 on:
   push:
