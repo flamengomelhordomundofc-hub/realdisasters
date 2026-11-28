@@ -179,17 +179,21 @@ public class DisasterEntity extends Entity {
         }
     }
 
+    // =========================================================================
+    // 1. TORNADO EF5 — SUCCAO REAL QUE LEVA O JOGADOR + VELOCIDADE PESADA
+    // =========================================================================
     private void tickTornado(int age, int maxAge) {
-        float lifeScale = computeLifeEnvelope(age, maxAge, 110.0F, 120.0F);
+        float lifeScale = computeLifeEnvelope(age, maxAge, 90.0F, 120.0F);
 
         if (!this.level().isClientSide) {
-            float steer = Mth.sin(age * 0.0075F + this.getId() * 0.7F) * 0.28F;
+            // Avanco pesado e realista (nao sai correndo!)
+            float steer = Mth.sin(age * 0.0065F + this.getId() * 0.7F) * 0.26F;
             float baseDx = getDirX();
             float baseDz = getDirZ();
             float cos = Mth.cos(steer);
             float sin = Mth.sin(steer);
-            double moveX = (baseDx * cos - baseDz * sin) * 0.095D * lifeScale;
-            double moveZ = (baseDx * sin + baseDz * cos) * 0.095D * lifeScale;
+            double moveX = (baseDx * cos - baseDz * sin) * 0.082D * lifeScale;
+            double moveZ = (baseDx * sin + baseDz * cos) * 0.082D * lifeScale;
 
             double nx = this.getX() + moveX;
             double nz = this.getZ() + moveZ;
@@ -197,13 +201,14 @@ public class DisasterEntity extends Entity {
             double ny = Mth.lerp(0.14D, this.getY(), groundY);
             this.setPos(nx, ny, nz);
 
-            if (lifeScale > 0.22F) {
+            // Fisica de Vortice EF5 REAL — puxa, levanta do chao e gira jogadores e mobs!
+            if (lifeScale > 0.18F) {
                 AABB suctionBox = new AABB(
-                        nx - 44, ny - 8, nz - 44,
-                        nx + 44, ny + 80, nz + 44
+                        nx - 52, ny - 10, nz - 52,
+                        nx + 52, ny + 84, nz + 52
                 );
                 List<Entity> entities = this.level().getEntities(this, suctionBox, e ->
-                        !(e instanceof DisasterEntity) && !isProtectedCreativePlayer(e)
+                        !(e instanceof DisasterEntity) && !isImmunePlayer(e)
                 );
 
                 for (Entity e : entities) {
@@ -211,41 +216,84 @@ public class DisasterEntity extends Entity {
                     double dz = e.getZ() - nz;
                     double dy = e.getY() - ny;
                     double distHoriz = Math.sqrt(dx * dx + dz * dz);
-                    if (distHoriz > 43.0D || distHoriz < 0.05D) continue;
+                    if (distHoriz > 50.0D) continue;
+                    if (distHoriz < 0.15D) {
+                        dx = 0.15D;
+                        distHoriz = 0.15D;
+                    }
 
-                    double coreR = 8.5D + Math.max(0.0D, dy) * 0.20D;
-                    double pullFactor = (1.0D - distHoriz / 43.0D) * lifeScale;
+                    boolean isPlayer = e instanceof Player;
+                    double invDist = 1.0D / distHoriz;
+                    double radX = dx * invDist;
+                    double radZ = dz * invDist;
+                    double tanX = -radZ;
+                    double tanZ = radX;
 
-                    double tx = -dz / distHoriz;
-                    double tz = dx / distHoriz;
-                    double swirlSpeed = (distHoriz < coreR
-                            ? (distHoriz / coreR) * 0.42D
-                            : (coreR / distHoriz) * 0.44D) * lifeScale;
+                    double prox = 1.0D - (distHoriz / 50.0D);
+                    double coreRadius = 7.5D + Math.max(0.0D, dy) * 0.22D;
 
-                    double radialAccel = (dy > 52.0D) ? 0.14D : -0.21D * pullFactor;
-                    double rx = (dx / distHoriz) * radialAccel;
-                    double rz = (dz / distHoriz) * radialAccel;
+                    // Velocidade de giro ciclonico realista (suave, forte, sem chacoalhar!)
+                    double desiredOrbitR = Math.max(3.8D, coreRadius * 0.72D);
+                    double radialError = distHoriz - desiredOrbitR;
 
-                    double lift = (distHoriz < coreR * 1.45D)
-                            ? (0.14D + 0.16D * (1.0D - Math.min(1.0D, dy / 66.0D))) * lifeScale
-                            : 0.02D * pullFactor;
+                    double pullIn;
+                    if (dy > 48.0D) {
+                        // No topo do funil, a forca centrifuga arremessa para fora!
+                        pullIn = 0.42D;
+                    } else if (radialError > 0.0D) {
+                        // Fora da parede do funil: succao irresistivel puxando para dentro!
+                        pullIn = -(0.16D + prox * prox * (isPlayer ? 0.58D : 0.46D)) * lifeScale;
+                    } else {
+                        // Dentro do olho: empurra suavemente para a parede giratoria
+                        pullIn = 0.16D * lifeScale;
+                    }
 
-                    Vec3 vel = e.getDeltaMovement();
-                    double nvx = Mth.clamp(vel.x * 0.74D + tx * swirlSpeed + rx, -1.75D, 1.75D);
-                    double nvy = Mth.clamp(vel.y * 0.78D + lift, -0.9D, 1.20D);
-                    double nvz = Mth.clamp(vel.z * 0.74D + tz * swirlSpeed + rz, -1.75D, 1.75D);
+                    double swirl = (0.14D + prox * (isPlayer ? 0.54D : 0.48D)) * lifeScale;
+
+                    // Corrente ascendente FORTE vencendo a gravidade e tirando o jogador do chao!
+                    double targetVy;
+                    if (distHoriz < coreRadius * 2.2D && dy < 48.0D) {
+                        double liftRatio = 1.0D - Math.min(1.0D, distHoriz / (coreRadius * 2.2D));
+                        double heightFactor = 1.0D - Math.max(0.0D, dy / 52.0D) * 0.55D;
+                        targetVy = (0.18D + liftRatio * 0.44D) * heightFactor * lifeScale;
+                        if (e.onGround() && distHoriz < coreRadius * 1.9D) {
+                            e.setOnGround(false);
+                            targetVy = Math.max(targetVy, 0.34D);
+                        }
+                    } else if (dy >= 48.0D) {
+                        targetVy = 0.06D;
+                    } else {
+                        targetVy = e.getDeltaMovement().y + 0.03D * prox;
+                    }
+
+                    Vec3 cur = e.getDeltaMovement();
+                    double desiredVx = tanX * swirl + radX * pullIn;
+                    double desiredVz = tanZ * swirl + radZ * pullIn;
+
+                    double blendH = isPlayer ? (0.34D + prox * 0.40D) : 0.45D;
+                    double nvx = Mth.clamp(Mth.lerp(blendH, cur.x, desiredVx), -1.65D, 1.65D);
+                    double nvz = Mth.clamp(Mth.lerp(blendH, cur.z, desiredVz), -1.65D, 1.65D);
+                    double nvy = Mth.clamp(
+                            distHoriz < coreRadius * 2.2D ? Mth.lerp(0.42D, cur.y, targetVy) : targetVy,
+                            -0.85D, 1.05D
+                    );
+
                     e.setDeltaMovement(nvx, nvy, nvz);
                     e.hurtMarked = true;
-                    e.fallDistance = Math.max(0.0F, e.fallDistance - 0.8F);
+                    if (distHoriz < coreRadius * 2.1D) {
+                        e.fallDistance = 0.0F;
+                    }
 
                     if (e instanceof FallingBlockEntity fb) {
                         fb.time = Math.min(fb.time, 5);
                     }
-                    if (e instanceof LivingEntity living && distHoriz < 7.0D && age % 18 == 0) {
-                        living.hurt(this.level().damageSources().generic(), 2.5F);
+                    if (e instanceof LivingEntity living && !(e instanceof Player p && p.isCreative())
+                            && distHoriz < 6.5D && age % 20 == 0) {
+                        living.hurt(this.level().damageSources().generic(), 2.0F);
                     }
                 }
 
+                // Arrancar blocos reais (otimizado com limite de FallingBlocks para 0 lag!)
                 if (age % 2 == 0) {
                     int existingDebris = this.level().getEntitiesOfClass(
                             FallingBlockEntity.class,
@@ -273,7 +321,7 @@ public class DisasterEntity extends Entity {
                                     fb.time = 1;
                                     double tx = -Math.sin(angle);
                                     double tz = Math.cos(angle);
-                                    fb.setDeltaMovement(tx * 0.62D, 0.52D + this.random.nextDouble() * 0.45D, tz * 0.62D);
+                                    fb.setDeltaMovement(tx * 0.56D, 0.50D + this.random.nextDouble() * 0.42D, tz * 0.56D);
                                 }
                             }
                         }
@@ -281,12 +329,13 @@ public class DisasterEntity extends Entity {
                 }
             }
 
-            if (age % 58 == 22 && this.random.nextFloat() < 0.72F && this.level() instanceof ServerLevel sl) {
+            // Relampagos na supercelula
+            if (age % 62 == 22 && this.random.nextFloat() < 0.72F && this.level() instanceof ServerLevel sl) {
                 this.entityData.set(DATA_FLASH, 1.0F);
                 sl.playSound(null, nx, ny + 45, nz, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.WEATHER, 5.0F, 0.68F + this.random.nextFloat() * 0.25F);
                 if (this.random.nextFloat() < 0.55F) {
                     double la = this.random.nextDouble() * Math.PI * 2.0D;
-                    double lr = 20.0D + this.random.nextDouble() * 38.0D;
+                    double lr = 22.0D + this.random.nextDouble() * 38.0D;
                     double lx = nx + Math.cos(la) * lr;
                     double lz = nz + Math.sin(la) * lr;
                     int ly = sl.getHeight(Heightmap.Types.MOTION_BLOCKING, Mth.floor(lx), Mth.floor(lz));
@@ -306,16 +355,16 @@ public class DisasterEntity extends Entity {
             }
         } else {
             for (int i = 0; i < 6; i++) {
-                double a = (age * 0.20D) + i * 1.05D + this.random.nextDouble() * 0.5D;
+                double a = (age * 0.12D) + i * 1.05D + this.random.nextDouble() * 0.5D;
                 double r = (4.0D + this.random.nextDouble() * 15.0D) * lifeScale;
                 double px = this.getX() + Math.cos(a) * r;
                 double pz = this.getZ() + Math.sin(a) * r;
                 double py = this.getY() + this.random.nextDouble() * 4.5D;
-                double vx = -Math.sin(a) * 0.36D;
-                double vz = Math.cos(a) * 0.36D;
+                double vx = -Math.sin(a) * 0.26D;
+                double vz = Math.cos(a) * 0.26D;
                 this.level().addAlwaysVisibleParticle(
                         i % 2 == 0 ? ParticleTypes.CAMPFIRE_COSY_SMOKE : ParticleTypes.POOF,
-                        true, px, py, pz, vx, 0.14D + this.random.nextDouble() * 0.16D, vz
+                        true, px, py, pz, vx, 0.12D + this.random.nextDouble() * 0.14D, vz
                 );
             }
         }
@@ -329,6 +378,9 @@ public class DisasterEntity extends Entity {
         return speed >= 0.0F && speed <= 5.5F;
     }
 
+    // =========================================================================
+    // 2. METEORO 3D
+    // =========================================================================
     private void tickMeteor(int age, int maxAge) {
         int phase = getPhase();
 
@@ -434,7 +486,7 @@ public class DisasterEntity extends Entity {
 
         AABB blastBox = new AABB(ix - 58, iy - 24, iz - 58, ix + 58, iy + 42, iz + 58);
         List<Entity> affected = this.level().getEntities(this, blastBox, e ->
-                !(e instanceof DisasterEntity) && !isProtectedCreativePlayer(e)
+                !(e instanceof DisasterEntity) && !isImmunePlayer(e)
         );
         for (Entity e : affected) {
             double dx = e.getX() - ix;
@@ -444,6 +496,7 @@ public class DisasterEntity extends Entity {
             if (dist > 58.0D) continue;
             double power = (1.0D - dist / 58.0D);
             double impulse = power * power * 3.2D;
+            e.setOnGround(false);
             e.setDeltaMovement(
                     e.getDeltaMovement().add(
                             (dx / dist) * impulse,
@@ -452,7 +505,7 @@ public class DisasterEntity extends Entity {
                     )
             );
             e.hurtMarked = true;
-            if (dist < 28.0D) {
+            if (dist < 28.0D && !(e instanceof Player p && p.isCreative())) {
                 e.setSecondsOnFire(8);
                 if (e instanceof LivingEntity living) {
                     living.hurt(this.level().damageSources().explosion(this, this), (float) (power * 30.0D));
@@ -557,6 +610,9 @@ public class DisasterEntity extends Entity {
         }
     }
 
+    // =========================================================================
+    // 3. TSUNAMI — ARRASTA O JOGADOR + INUNDACAO REAL
+    // =========================================================================
     private void tickTsunami(int age, int maxAge) {
         float lifeScale = computeLifeEnvelope(age, maxAge, 36.0F, 65.0F);
         float dx = getDirX();
@@ -572,9 +628,9 @@ public class DisasterEntity extends Entity {
             double ny = Mth.lerp(0.18D, this.getY(), centerGround);
             this.setPos(nx, ny, nz);
 
-            AABB waveBox = new AABB(nx - 60, ny - 6, nz - 60, nx + 60, ny + 32, nz + 60);
+            AABB waveBox = new AABB(nx - 62, ny - 6, nz - 62, nx + 62, ny + 32, nz + 62);
             List<Entity> entities = this.level().getEntities(this, waveBox, e ->
-                    !(e instanceof DisasterEntity) && !isProtectedCreativePlayer(e)
+                    !(e instanceof DisasterEntity) && !isImmunePlayer(e)
             );
             for (Entity e : entities) {
                 double relX = e.getX() - nx;
@@ -583,17 +639,18 @@ public class DisasterEntity extends Entity {
                 double lateral = relX * rightX + relZ * rightZ;
                 double height = e.getY() - ny;
 
-                if (Math.abs(lateral) <= 52.0D && forward >= -30.0D && forward <= 13.0D && height >= -3.0D && height <= 28.0D * lifeScale) {
-                    double crestBoost = (forward > -4.0D) ? 0.34D : 0.14D;
+                if (Math.abs(lateral) <= 54.0D && forward >= -32.0D && forward <= 14.0D && height >= -3.0D && height <= 28.0D * lifeScale) {
+                    double crestBoost = (forward > -4.0D) ? 0.38D : 0.16D;
+                    e.setOnGround(false);
                     Vec3 vel = e.getDeltaMovement();
                     e.setDeltaMovement(
-                            Mth.clamp(vel.x * 0.56D + dx * 0.85D * lifeScale, -1.9D, 1.9D),
-                            Mth.clamp(vel.y * 0.65D + crestBoost * lifeScale, -0.5D, 0.85D),
-                            Mth.clamp(vel.z * 0.56D + dz * 0.85D * lifeScale, -1.9D, 1.9D)
+                            Mth.clamp(vel.x * 0.45D + dx * 1.05D * lifeScale, -2.0D, 2.0D),
+                            Mth.clamp(vel.y * 0.55D + crestBoost * lifeScale, -0.5D, 0.90D),
+                            Mth.clamp(vel.z * 0.45D + dz * 1.05D * lifeScale, -2.0D, 2.0D)
                     );
                     e.hurtMarked = true;
                     e.clearFire();
-                    if (e instanceof LivingEntity living && age % 16 == 0) {
+                    if (e instanceof LivingEntity living && !(e instanceof Player p && p.isCreative()) && age % 16 == 0) {
                         living.hurt(this.level().damageSources().drown(), 3.0F);
                     }
                 }
@@ -669,6 +726,9 @@ public class DisasterEntity extends Entity {
                 || st.is(Blocks.WALL_TORCH);
     }
 
+    // =========================================================================
+    // 4. TERREMOTO MAGNITUDE 9.0
+    // =========================================================================
     private void tickEarthquake(int age, int maxAge) {
         boolean sWave = age >= 55;
         if (!this.level().isClientSide) {
@@ -704,16 +764,17 @@ public class DisasterEntity extends Entity {
                         this.getX() + 52, this.getY() + 24, this.getZ() + 52
                 );
                 List<Entity> entities = this.level().getEntities(this, quakeBox, e ->
-                        !(e instanceof DisasterEntity) && !isProtectedCreativePlayer(e) && e.onGround()
+                        !(e instanceof DisasterEntity) && !isImmunePlayer(e) && e.onGround()
                 );
                 for (Entity e : entities) {
                     double dist = e.distanceTo(this);
                     if (dist > 52.0D) continue;
-                    double str = (1.0D - dist / 52.0D) * 0.44D;
+                    double str = (1.0D - dist / 52.0D) * 0.48D;
+                    e.setOnGround(false);
                     e.setDeltaMovement(
                             e.getDeltaMovement().add(
                                     (this.random.nextDouble() - 0.5D) * str,
-                                    0.18D + str * 0.58D,
+                                    0.22D + str * 0.62D,
                                     (this.random.nextDouble() - 0.5D) * str
                             )
                     );
@@ -777,6 +838,9 @@ public class DisasterEntity extends Entity {
         }
     }
 
+    // =========================================================================
+    // 5. ERUPCAO VULCANICA PLINIANA
+    // =========================================================================
     private void tickVolcano(int age, int maxAge) {
         float lifeScale = computeLifeEnvelope(age, maxAge, 45.0F, 110.0F);
         int cx = Mth.floor(this.getX());
@@ -831,10 +895,11 @@ public class DisasterEntity extends Entity {
                 double surgeR = Math.min(38.0D, 9.0D + age * 0.11D);
                 AABB heatBox = new AABB(cx - surgeR, cy - 4, cz - surgeR, cx + surgeR, cy + 16, cz + surgeR);
                 List<Entity> near = this.level().getEntities(this, heatBox, e ->
-                        !(e instanceof DisasterEntity) && !isProtectedCreativePlayer(e)
+                        !(e instanceof DisasterEntity) && !isImmunePlayer(e)
                 );
                 for (Entity e : near) {
-                    if (e.distanceToSqr(this.getX(), this.getY(), this.getZ()) < surgeR * surgeR) {
+                    if (e.distanceToSqr(this.getX(), this.getY(), this.getZ()) < surgeR * surgeR
+                            && !(e instanceof Player p && p.isCreative())) {
                         e.setSecondsOnFire(4);
                         if (e instanceof LivingEntity living) {
                             living.hurt(this.level().damageSources().inFire(), 2.0F);
@@ -914,8 +979,10 @@ public class DisasterEntity extends Entity {
         return Math.min(in, out);
     }
 
-    private boolean isProtectedCreativePlayer(Entity e) {
-        return e instanceof Player p && (p.isCreative() || p.isSpectator());
+    // Imune apenas no Espectador ou quando o jogador esta VOANDO no Criativo!
+    // Se estiver andando no chao (Survival ou Criativo), sente toda a fisica real!
+    private boolean isImmunePlayer(Entity e) {
+        return e instanceof Player p && (p.isSpectator() || p.getAbilities().flying);
     }
 
     @Override
@@ -957,4 +1024,4 @@ public class DisasterEntity extends Entity {
     public Packet<ClientGamePacketListener> getAddEntityPacket() {
         return NetworkHooks.getEntitySpawningPacket(this);
     }
-                            }
+                }
