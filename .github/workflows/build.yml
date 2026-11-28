@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-numpy python3-pil
 
-      - name: Gerar texturas VFX HD realistas, recursos e textura do item
+      - name: Gerar texturas VFX Cinema 3.0 (Atlas 1024x1024 Ray-Marched + 512x512 HD)
         run: |
           python3 - << 'EOF'
           import os, json
@@ -40,9 +40,8 @@ jobs:
           os.makedirs("src/main/resources/assets/realdisasters/textures/item", exist_ok=True)
           os.makedirs("src/main/resources/assets/realdisasters/textures/vfx", exist_ok=True)
 
-          # --- 1. pack.mcmeta, traducoes e modelo do item ---
           with open("src/main/resources/pack.mcmeta", "w", encoding="utf-8") as f:
-              json.dump({"pack": {"description": "Desastres Naturais Realistas 1.20.1", "pack_format": 15}}, f, indent=2)
+              json.dump({"pack": {"description": "Desastres Naturais Realistas 3.0", "pack_format": 15}}, f, indent=2)
 
           with open("src/main/resources/assets/realdisasters/lang/pt_br.json", "w", encoding="utf-8") as f:
               json.dump({
@@ -64,7 +63,6 @@ jobs:
                   "textures": {"layer0": "realdisasters:item/disaster_controller"}
               }, f, indent=2)
 
-          # --- 2. Textura 16x16 do item ---
           palette = {
               '.': (0, 0, 0, 0), 'O': (28, 30, 38, 255), 'G': (218, 172, 62, 255),
               'Y': (255, 224, 108, 255), 'S': (68, 78, 92, 255), 'L': (112, 126, 145, 255),
@@ -83,7 +81,6 @@ jobs:
                   item_arr[y, x] = palette[ch]
           Image.fromarray(item_arr, "RGBA").save("src/main/resources/assets/realdisasters/textures/item/disaster_controller.png")
 
-          # --- 3. Funcoes matematicas de ruido HD (100% tileable / sem emendas) ---
           def save_vfx(name, rgba, clamp=False):
               path = f"src/main/resources/assets/realdisasters/textures/vfx/{name}"
               Image.fromarray(np.clip(rgba, 0, 255).astype(np.uint8), "RGBA").save(path)
@@ -137,160 +134,156 @@ jobs:
                       f1 = np.where(m, d, f1)
               return np.clip(f1, 0.0, 1.4), np.clip(f2, 0.0, 2.0)
 
-          # --- 4. ATLAS DE NUVENS VOLUMETRICAS REALISTAS (512x512 = 4 nuvens 256x256 unicas!) ---
-          cloud_atlas = np.zeros((512, 512, 4), dtype=np.float32)
-          for idx in range(4):
-              rng = np.random.default_rng(100 + idx * 37)
-              S = 256
-              yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
-              u = (xx / (S - 1)) * 2.0 - 1.0
-              v = (yy / (S - 1)) * 2.0 - 1.0
+          # Atlas 1024x1024 de 16 nuvens cumulonimbus com Ray-Marching Beer-Lambert!
+          cloud_atlas = np.zeros((1024, 1024, 4), dtype=np.float32)
+          S = 256
+          yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
+          u_grid = (xx / (S - 1)) * 2.0 - 1.0
+          v_grid = (yy / (S - 1)) * 2.0 - 1.0
+          rad_grid = np.sqrt(u_grid * u_grid + v_grid * v_grid)
 
-              # Forma composta por varios lobulos de nuvem cumulus real (nunca um circulo perfeito!)
+          for idx in range(16):
+              rng = np.random.default_rng(1000 + idx * 97)
+              aspect_y = 1.0 + (0.22 if idx % 4 == 1 else (-0.12 if idx % 4 == 2 else 0.0))
+              u = u_grid
+              v = v_grid * aspect_y
+
+              warp_x = (tile_fbm(S, 3, 4, rng, 0.52) - 0.5) * 0.34
+              warp_y = (tile_fbm(S, 3, 4, rng, 0.52) - 0.5) * 0.30
+              uw = u + warp_x
+              vw = v + warp_y
+
               density = np.zeros((S, S), dtype=np.float32)
-              lobes = [
-                  (0.0, 0.04, 0.58, 1.00),
-                  (-0.28, 0.08, 0.44, 0.88),
-                  (0.27, 0.10, 0.45, 0.88),
-                  (-0.14, -0.22, 0.42, 0.92),
-                  (0.18, -0.18, 0.40, 0.86),
-                  (0.02, 0.24, 0.46, 0.78),
+              base_lobes = [
+                  (0.00,  0.02, 0.56, 1.00), (-0.32, 0.10, 0.43, 0.88),
+                  (0.31,  0.08, 0.44, 0.88), (-0.18, -0.24, 0.42, 0.94),
+                  (0.20,  -0.22, 0.40, 0.92), (0.02,  -0.30, 0.38, 0.86),
+                  (-0.24, 0.25, 0.38, 0.76), (0.24,  0.24, 0.39, 0.76),
               ]
-              for lx, ly, lr, lw in lobes:
-                  jx = lx + (rng.random() - 0.5) * 0.14
-                  jy = ly + (rng.random() - 0.5) * 0.14
-                  dist = np.sqrt(((u - jx) / lr) ** 2 + ((v - jy) / lr) ** 2)
-                  density = np.maximum(density, np.clip(1.0 - dist * dist, 0.0, 1.0) * lw)
+              for lx, ly, lr, lw in base_lobes:
+                  jx = lx + (rng.random() - 0.5) * 0.18
+                  jy = ly + (rng.random() - 0.5) * 0.16
+                  jr = lr * (0.85 + rng.random() * 0.30)
+                  d2 = ((uw - jx) / jr) ** 2 + ((vw - jy) / jr) ** 2
+                  density = np.maximum(density, np.clip(1.0 - d2, 0.0, 1.0) * lw)
 
-              fbm = tile_fbm(S, 4, 6, rng, 0.54)
+              fbm_detail = tile_fbm(S, 4, 6, rng, 0.55)
               w1, _ = tile_worley(S, 5, rng)
-              w2, _ = tile_worley(S, 10, rng)
-              billow = (1.0 - np.clip(w1, 0.0, 1.0)) * 0.65 + (1.0 - np.clip(w2, 0.0, 1.0)) * 0.35
+              w2, _ = tile_worley(S, 11, rng)
+              cauliflower = (1.0 - np.clip(w1, 0.0, 1.0)) * 0.62 + (1.0 - np.clip(w2, 0.0, 1.0)) * 0.38
 
-              # Mascara suave que garante alpha 0 antes da borda do quadrado (zero cortes!)
-              rad = np.sqrt(u * u + v * v)
-              edge_kill = np.clip((0.94 - rad) / 0.34, 0.0, 1.0)
+              edge_kill = np.clip((0.92 - rad_grid) / 0.34, 0.0, 1.0)
               edge_kill = edge_kill * edge_kill * (3.0 - 2.0 * edge_kill)
 
-              raw_cloud = (density * 0.82 + billow * 0.34 + fbm * 0.36 - 0.36) * edge_kill
-              alpha = np.clip(raw_cloud * 2.15, 0.0, 1.0)
-              alpha = np.power(alpha, 0.82)
+              cloud_h = np.clip((density * 0.86 + cauliflower * 0.36 + fbm_detail * 0.32 - 0.38) * edge_kill * 1.45, 0.0, 1.0)
+              alpha = np.clip(np.power(cloud_h, 0.72) * 1.18, 0.0, 1.0)
 
-              # Relevo 3D volumetrico interno: luz vindo de cima-esquerda + sombra na barriga inferior!
-              shift_up = np.roll(raw_cloud, 6, axis=0)
-              shift_left = np.roll(raw_cloud, 4, axis=1)
-              slope = np.clip((raw_cloud - shift_up) * 2.4 + (raw_cloud - shift_left) * 1.1, -0.35, 0.45)
-              vert_grad = np.clip(0.96 - (v + 1.0) * 0.18, 0.62, 1.0)
-              shade = np.clip(vert_grad + slope * 0.48 + billow * 0.14 - (1.0 - alpha) * 0.06, 0.52, 1.0)
+              opt_depth = np.zeros((S, S), dtype=np.float32)
+              for step in range(1, 9):
+                  sy = step * 4
+                  sx = step * 2
+                  sampled = np.roll(np.roll(cloud_h, sy, axis=0), sx, axis=1)
+                  sampled[:sy, :] = 0.0
+                  sampled[:, :sx] = 0.0
+                  opt_depth += sampled * (0.24 / (1.0 + step * 0.12))
+
+              beer = np.exp(-opt_depth * 2.35)
+              powder = 1.0 - np.exp(-cloud_h * 3.2)
+              top_grad = np.clip(0.95 - (v_grid + 1.0) * 0.24, 0.42, 1.0)
+              crest_pop = np.clip((cloud_h - np.roll(cloud_h, 4, axis=0)) * 2.2, -0.20, 0.32)
+              light_val = np.clip((0.36 + 0.64 * beer) * (0.68 + 0.32 * top_grad) + crest_pop * 0.45 + (1.0 - powder) * 0.10, 0.32, 1.0)
 
               tile = np.zeros((S, S, 4), dtype=np.float32)
-              tile[..., 0] = shade * 255.0
-              tile[..., 1] = shade * 255.0
-              tile[..., 2] = np.clip(shade * 1.02, 0.0, 1.0) * 255.0
-              tile[..., 3] = alpha * 242.0
+              tile[..., 0] = np.clip(light_val * 0.99, 0.0, 1.0) * 255.0
+              tile[..., 1] = np.clip(light_val * 1.00, 0.0, 1.0) * 255.0
+              tile[..., 2] = np.clip(light_val * 1.03 + (1.0 - light_val) * 0.05, 0.0, 1.0) * 255.0
+              tile[..., 3] = alpha * 244.0
 
-              row = (idx // 2) * S
-              col = (idx % 2) * S
+              row = (idx // 4) * S
+              col = (idx % 4) * S
               cloud_atlas[row:row+S, col:col+S] = tile
 
           save_vfx("cloud_atlas.png", cloud_atlas, clamp=True)
 
-          # --- 5. FUNIL DO TORNADO — TEXTURA DE CONDENSACAO FIBROSA ESPIRAL (256x256 tileable) ---
-          rng = np.random.default_rng(202)
-          S = 256
-          n_base = tile_fbm(S, 4, 6, rng, 0.56)
-          # Distorcao helicoidal esticando as fibras de vapor em espiral!
-          yy, xx = np.mgrid[0:S, 0:S]
-          skew_x = (xx + (yy * 0.75).astype(np.int32)) % S
-          streaks = tile_fbm(S, 8, 5, rng, 0.55)[yy, skew_x]
-          fine = tile_fbm(S, 16, 4, rng, 0.55)
-          vapor = np.clip(n_base * 0.45 + streaks * 0.45 + fine * 0.25, 0.0, 1.0)
-          lum = np.clip(0.58 + vapor * 0.46, 0.0, 1.0)
-          fv = np.zeros((S, S, 4), dtype=np.float32)
-          fv[..., 0] = lum * 245.0
-          fv[..., 1] = lum * 248.0
-          fv[..., 2] = lum * 255.0
-          fv[..., 3] = np.clip(0.48 + vapor * 0.52, 0.0, 0.96) * 255.0
+          # Texturas 512x512 HD (Funil, Tsunami Agua, Tsunami Espuma, Fogo, Rocha Meteoro)
+          T = 512
+          yy5, xx5 = np.mgrid[0:T, 0:T]
+
+          rng = np.random.default_rng(2020)
+          n_macro = tile_fbm(T, 4, 6, rng, 0.56)
+          skew_x = (xx5 + (yy5 * 0.85).astype(np.int32)) % T
+          streaks = tile_fbm(T, 8, 6, rng, 0.56)[yy5, skew_x]
+          w_f, _ = tile_worley(T, 12, rng)
+          whisps = 1.0 - np.clip(w_f, 0.0, 1.0)
+          vapor = np.clip(n_macro * 0.42 + streaks * 0.42 + whisps * 0.24, 0.0, 1.0)
+          lum = np.clip(0.46 + vapor * 0.54, 0.0, 1.0)
+          fv = np.zeros((T, T, 4), dtype=np.float32)
+          fv[..., 0] = lum * 238.0
+          fv[..., 1] = lum * 244.0
+          fv[..., 2] = lum * 252.0
+          fv[..., 3] = np.clip(0.42 + np.power(vapor, 0.9) * 0.56, 0.0, 0.96) * 255.0
           save_vfx("funnel_vapor.png", fv, clamp=False)
 
-          # --- 6. TSUNAMI — AGUA OCEANICA PROFUNDA REALISTA (256x256 tileable) ---
-          rng = np.random.default_rng(303)
-          S = 256
-          swell = tile_fbm(S, 4, 5, rng, 0.54)
-          # Ondulacoes horizontais esticadas ao longo da onda
-          yy, xx = np.mgrid[0:S, 0:S]
-          ripples = tile_fbm(S, 8, 5, rng, 0.55)[(yy * 2) % S, xx]
-          w1, w2 = tile_worley(S, 10, rng)
-          caustic = np.power(np.clip(1.0 - w1, 0.0, 1.0), 2.2)
-          foam_veins = np.exp(-((w2 - w1) * 9.5) ** 2) * np.clip(ripples * 1.4 - 0.35, 0.0, 1.0)
-
-          depth_mix = np.clip(swell * 0.55 + ripples * 0.45, 0.0, 1.0)
-          tw = np.zeros((S, S, 4), dtype=np.float32)
-          # Paleta real de oceano agitado: azul-petroleo profundo -> verde-mar -> veias espumosas!
-          r_w = 10.0 + depth_mix * 22.0 + caustic * 36.0 + foam_veins * 185.0
-          g_w = 48.0 + depth_mix * 58.0 + caustic * 78.0 + foam_veins * 175.0
-          b_w = 64.0 + depth_mix * 62.0 + caustic * 84.0 + foam_veins * 165.0
-          tw[..., 0] = np.clip(r_w, 0, 255)
-          tw[..., 1] = np.clip(g_w, 0, 255)
-          tw[..., 2] = np.clip(b_w, 0, 255)
-          tw[..., 3] = np.clip(226.0 + foam_veins * 28.0, 0, 255)
+          rng = np.random.default_rng(3030)
+          swell = tile_fbm(T, 4, 6, rng, 0.55)
+          chop = tile_fbm(T, 10, 5, rng, 0.56)[(yy5 * 2) % T, xx5]
+          w1, w2 = tile_worley(T, 14, rng)
+          caustic = np.power(np.clip(1.0 - w1, 0.0, 1.0), 2.5)
+          foam_veins = np.exp(-((w2 - w1) * 10.5) ** 2) * np.clip(chop * 1.45 - 0.40, 0.0, 1.0)
+          dark_trough = np.clip(swell * 0.58 + chop * 0.42, 0.0, 1.0)
+          tw = np.zeros((T, T, 4), dtype=np.float32)
+          tw[..., 0] = np.clip(6.0 + dark_trough * 18.0 + caustic * 24.0 + foam_veins * 195.0, 0, 255)
+          tw[..., 1] = np.clip(32.0 + dark_trough * 54.0 + caustic * 66.0 + foam_veins * 190.0, 0, 255)
+          tw[..., 2] = np.clip(44.0 + dark_trough * 62.0 + caustic * 72.0 + foam_veins * 182.0, 0, 255)
+          tw[..., 3] = np.clip(236.0 + foam_veins * 19.0, 0, 255)
           save_vfx("tsunami_water.png", tw, clamp=False)
 
-          # --- 7. TSUNAMI — RENDA DE ESPUMA MARINHA (256x256 tileable com alpha) ---
-          rng = np.random.default_rng(404)
-          S = 256
-          w1, w2 = tile_worley(S, 12, rng)
-          lace = np.exp(-((w2 - w1) * 7.5) ** 2)
-          streak_f = tile_fbm(S, 6, 5, rng, 0.58)[yy, (xx * 2) % S]
-          foam_mask = np.clip(lace * 0.72 + np.power(streak_f, 1.6) * 0.78 - 0.24, 0.0, 1.0)
-          tf = np.zeros((S, S, 4), dtype=np.float32)
-          tf[..., 0] = 225.0 + foam_mask * 30.0
+          rng = np.random.default_rng(4040)
+          w1, w2 = tile_worley(T, 16, rng)
+          w3, w4 = tile_worley(T, 32, rng)
+          lace1 = np.exp(-((w2 - w1) * 8.0) ** 2)
+          lace2 = np.exp(-((w4 - w3) * 6.5) ** 2) * 0.55
+          streak_f = tile_fbm(T, 8, 5, rng, 0.58)[yy5, (xx5 * 2) % T]
+          foam_mask = np.clip((lace1 + lace2) * 0.62 + np.power(streak_f, 1.55) * 0.80 - 0.25, 0.0, 1.0)
+          tf = np.zeros((T, T, 4), dtype=np.float32)
+          tf[..., 0] = 228.0 + foam_mask * 27.0
           tf[..., 1] = 244.0 + foam_mask * 11.0
           tf[..., 2] = 250.0 + foam_mask * 5.0
-          tf[..., 3] = np.power(foam_mask, 0.75) * 245.0
+          tf[..., 3] = np.power(foam_mask, 0.72) * 248.0
           save_vfx("tsunami_foam.png", tf, clamp=False)
 
-          # --- 8. ATLAS DE FOGO / PLASMA / EXPLOSAO (512x512 = 4 chamas 256x256) ---
           fire_atlas = np.zeros((512, 512, 4), dtype=np.float32)
           for idx in range(4):
-              rng = np.random.default_rng(505 + idx * 41)
-              S = 256
-              yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
-              u = (xx / (S - 1)) * 2.0 - 1.0
-              v = (yy / (S - 1)) * 2.0 - 1.0
-              rad = np.sqrt(u * u + v * v)
-              fbm = tile_fbm(S, 5, 5, rng, 0.58)
+              rng = np.random.default_rng(5050 + idx * 41)
+              fbm = tile_fbm(S, 5, 6, rng, 0.58)
               ridged = 1.0 - np.abs(fbm * 2.0 - 1.0)
-              core = np.clip(1.0 - rad * 1.12, 0.0, 1.0)
-              edge = np.clip((0.95 - rad) / 0.35, 0.0, 1.0)
-              heat = np.clip((core * 1.05 + ridged * 0.42 - 0.24) * edge * 1.45, 0.0, 1.0)
-
+              core = np.clip(1.0 - rad_grid * 1.10, 0.0, 1.0)
+              edge = np.clip((0.94 - rad_grid) / 0.34, 0.0, 1.0)
+              heat = np.clip((core * 1.08 + ridged * 0.45 - 0.24) * edge * 1.48, 0.0, 1.0)
               tile = np.zeros((S, S, 4), dtype=np.float32)
-              tile[..., 0] = np.clip(heat * 2.2, 0.0, 1.0) * 255.0
-              tile[..., 1] = np.clip(np.power(heat, 1.55) * 1.5, 0.0, 1.0) * 255.0
-              tile[..., 2] = np.clip(np.power(heat, 3.2) * 1.35, 0.0, 1.0) * 255.0
-              tile[..., 3] = np.clip(np.power(heat, 0.85) * 245.0, 0.0, 255.0)
+              tile[..., 0] = np.clip(heat * 2.3, 0.0, 1.0) * 255.0
+              tile[..., 1] = np.clip(np.power(heat, 1.50) * 1.55, 0.0, 1.0) * 255.0
+              tile[..., 2] = np.clip(np.power(heat, 3.10) * 1.40, 0.0, 1.0) * 255.0
+              tile[..., 3] = np.clip(np.power(heat, 0.82) * 248.0, 0.0, 255.0)
               row = (idx // 2) * S
               col = (idx % 2) * S
               fire_atlas[row:row+S, col:col+S] = tile
           save_vfx("fire_atlas.png", fire_atlas, clamp=True)
 
-          # --- 9. ROCHA DE METEORITO BASALTICO COM MICRO-CRATERAS (256x256 tileable) ---
-          rng = np.random.default_rng(606)
-          S = 256
-          rock = tile_fbm(S, 6, 6, rng, 0.58)
-          w1, w2 = tile_worley(S, 9, rng)
-          pit = np.clip(w1 * 1.25, 0.0, 1.0)
-          cracks = np.exp(-((w2 - w1) * 18.0) ** 2)
-          tone = np.clip(0.24 + rock * 0.42 + pit * 0.24 - cracks * 0.22, 0.08, 0.92)
-          mr = np.zeros((S, S, 4), dtype=np.float32)
-          mr[..., 0] = tone * 145.0
-          mr[..., 1] = tone * 130.0
-          mr[..., 2] = tone * 124.0
+          rng = np.random.default_rng(6060)
+          rock = tile_fbm(T, 6, 6, rng, 0.58)
+          w1, w2 = tile_worley(T, 12, rng)
+          pit = np.clip(w1 * 1.30, 0.0, 1.0)
+          cracks = np.exp(-((w2 - w1) * 20.0) ** 2)
+          tone = np.clip(0.20 + rock * 0.44 + pit * 0.26 - cracks * 0.26, 0.06, 0.94)
+          mr = np.zeros((T, T, 4), dtype=np.float32)
+          mr[..., 0] = tone * 142.0
+          mr[..., 1] = tone * 126.0
+          mr[..., 2] = tone * 118.0
           mr[..., 3] = 255.0
           save_vfx("meteor_rock.png", mr, clamp=False)
 
-          print("TODAS AS TEXTURAS VFX HD 2.0 FORAM GERADAS COM SUCESSO!")
+          print("TODAS AS TEXTURAS CINEMA 3.0 GERADAS COM SUCESSO!")
           EOF
 
       - name: Compilar Mod Forge 1.20.1
