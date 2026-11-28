@@ -72,11 +72,11 @@ public class RealDisastersMod {
     }
 
     public enum DisasterType {
-        TORNADO("Tornado EF5 (Supercélula)", ChatFormatting.AQUA, 1200),
-        METEOR("Meteoro 3D (Impacto Orbital)", ChatFormatting.GOLD, 320),
-        TSUNAMI("Tsunami Gigante (Megatsunami)", ChatFormatting.BLUE, 280),
-        EARTHQUAKE("Terremoto Magnitude 9.0", ChatFormatting.YELLOW, 360),
-        VOLCANO("Erupção Vulcânica Pliniana", ChatFormatting.RED, 700),
+        TORNADO("Tornado EF5 (Supercélula)", ChatFormatting.AQUA, 1800),
+        METEOR("Meteoro 3D (Impacto Orbital)", ChatFormatting.GOLD, 420),
+        TSUNAMI("Tsunami Gigante (Megatsunami)", ChatFormatting.BLUE, 460),
+        EARTHQUAKE("Terremoto Magnitude 9.0", ChatFormatting.YELLOW, 440),
+        VOLCANO("Erupção Vulcânica Pliniana", ChatFormatting.RED, 900),
         CLEAR("Parar Todos os Desastres", ChatFormatting.GREEN, 0);
 
         private final String displayName;
