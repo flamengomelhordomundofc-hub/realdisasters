@@ -27,7 +27,6 @@ import java.util.List;
 public class DisasterMeshRenderer {
     private static final float TWO_PI = (float) (Math.PI * 2.0D);
 
-    // Texturas HD procedurais com blur bilinear (.png.mcmeta)
     private static final ResourceLocation TEX_CLOUD_ATLAS =
             new ResourceLocation(RealDisastersMod.MOD_ID, "textures/vfx/cloud_atlas.png");
     private static final ResourceLocation TEX_FIRE_ATLAS =
@@ -41,20 +40,26 @@ public class DisasterMeshRenderer {
     private static final ResourceLocation TEX_METEOR_ROCK =
             new ResourceLocation(RealDisastersMod.MOD_ID, "textures/vfx/meteor_rock.png");
 
-    // Malha 3D de alta definicao do asteroide (1.280 triangulos + crateras + UV triplanar)
     private static final AsteroidGeometry ASTEROID_MESH = new AsteroidGeometry();
 
-    // Pools pre-alocados para billboards volumetricos com depth-sorting (zero alocacao por frame!)
-    private static final int MAX_CLOUD_PUFFS = 2200;
-    private static final int MAX_FIRE_PUFFS = 600;
+    private static final int MAX_CLOUD_PUFFS = 3200;
+    private static final int MAX_FIRE_PUFFS = 750;
+    private static final int MAX_BOLT_SEGS = 240;
+
     private static final Puff[] CLOUD_POOL = new Puff[MAX_CLOUD_PUFFS];
     private static final Puff[] FIRE_POOL = new Puff[MAX_FIRE_PUFFS];
+    private static final BoltSeg[] BOLT_POOL = new BoltSeg[MAX_BOLT_SEGS];
     private static int cloudCount = 0;
     private static int fireCount = 0;
+    private static int boltCount = 0;
+
+    private static final float[] SCRATCH_FH0 = new float[2];
+    private static final float[] SCRATCH_FH1 = new float[2];
 
     static {
         for (int i = 0; i < MAX_CLOUD_PUFFS; i++) CLOUD_POOL[i] = new Puff();
         for (int i = 0; i < MAX_FIRE_PUFFS; i++) FIRE_POOL[i] = new Puff();
+        for (int i = 0; i < MAX_BOLT_SEGS; i++) BOLT_POOL[i] = new BoltSeg();
     }
 
     public static void renderAll(PoseStack poseStack, Camera camera, float partialTick) {
@@ -76,7 +81,6 @@ public class DisasterMeshRenderer {
         float rightX = -leftVec.x(), rightY = -leftVec.y(), rightZ = -leftVec.z();
         float upX = upVec.x(), upY = upVec.y(), upZ = upVec.z();
 
-        // Direcao real do Sol no Minecraft para sombreamento volumetrico realista
         float sunAngle = mc.level.getSunAngle(partialTick);
         float sunX = -Mth.sin(sunAngle);
         float sunY = Mth.cos(sunAngle);
@@ -85,17 +89,16 @@ public class DisasterMeshRenderer {
         sunX /= sunLen;
         sunY /= sunLen;
         sunZ /= sunLen;
-        float dayLight = Mth.clamp(sunY * 1.25F + 0.52F, 0.28F, 1.0F);
+        float dayLight = Mth.clamp(sunY * 1.25F + 0.54F, 0.28F, 1.0F);
 
         cloudCount = 0;
         fireCount = 0;
+        boltCount = 0;
 
         RenderSystem.enableDepthTest();
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
 
-        // PASSO 1: Desenha superficies 3D texturizadas (Asteroide, Agua do Tsunami, Nucleo do Funil)
-        // e enfileira todos os pufes volumetricos 3D (Nuvens, Espuma, Poeira, Fogo, Cinzas)
         for (DisasterEntity d : disasters) {
             float ex = (float) (Mth.lerp(partialTick, d.xo, d.getX()) - camPos.x);
             float ey = (float) (Mth.lerp(partialTick, d.yo, d.getY()) - camPos.y);
@@ -107,20 +110,19 @@ public class DisasterMeshRenderer {
             Matrix4f localMat = poseStack.last().pose();
 
             switch (d.getDisasterType()) {
-                case TORNADO -> renderTornadoAndQueueVolumes(localMat, d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
-                case METEOR -> renderMeteorAndQueueVolumes(localMat, d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
-                case TSUNAMI -> renderTsunamiAndQueueVolumes(localMat, d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
-                case VOLCANO -> queueVolcanoVolumes(d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
-                case EARTHQUAKE -> queueEarthquakeVolumes(d, ex, ey, ez, time, dayLight);
+                case TORNADO -> renderTornadoCinema(localMat, d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
+                case METEOR -> renderMeteorCinema(localMat, d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
+                case TSUNAMI -> renderTsunamiCinema(localMat, d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
+                case VOLCANO -> queueVolcanoCinema(d, ex, ey, ez, time, sunX, sunY, sunZ, dayLight);
+                case EARTHQUAKE -> queueEarthquakeCinema(d, ex, ey, ez, time, dayLight);
                 default -> {}
             }
 
             poseStack.popPose();
         }
 
-        // PASSO 2: Desenha TODOS os pufes volumetricos (nuvens, espuma, poeira, fumaca, cinzas)
-        // ordenados de tras para frente em 1 unico draw call ultra-otimizado!
         Matrix4f worldMat = poseStack.last().pose();
+
         if (cloudCount > 0) {
             Arrays.sort(CLOUD_POOL, 0, cloudCount, (a, b) -> Float.compare(b.distSq, a.distSq));
             RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
@@ -129,10 +131,9 @@ public class DisasterMeshRenderer {
             RenderSystem.defaultBlendFunc();
             RenderSystem.depthMask(false);
             RenderSystem.disableCull();
-            drawPuffBatch(worldMat, CLOUD_POOL, cloudCount, rightX, rightY, rightZ, upX, upY, upZ);
+            drawPuffBatch(worldMat, CLOUD_POOL, cloudCount, 4, rightX, rightY, rightZ, upX, upY, upZ);
         }
 
-        // PASSO 3: Desenha TODOS os pufes incandescentes de fogo/plasma em brilho aditivo!
         if (fireCount > 0) {
             Arrays.sort(FIRE_POOL, 0, fireCount, (a, b) -> Float.compare(b.distSq, a.distSq));
             RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
@@ -141,10 +142,18 @@ public class DisasterMeshRenderer {
             RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
             RenderSystem.depthMask(false);
             RenderSystem.disableCull();
-            drawPuffBatch(worldMat, FIRE_POOL, fireCount, rightX, rightY, rightZ, upX, upY, upZ);
+            drawPuffBatch(worldMat, FIRE_POOL, fireCount, 2, rightX, rightY, rightZ, upX, upY, upZ);
         }
 
-        // Restaura estado limpo do OpenGL
+        if (boltCount > 0) {
+            RenderSystem.setShader(GameRenderer::getPositionColorShader);
+            RenderSystem.enableBlend();
+            RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+            RenderSystem.depthMask(false);
+            RenderSystem.disableCull();
+            drawLightningBatch(worldMat);
+        }
+
         RenderSystem.depthMask(true);
         RenderSystem.enableCull();
         RenderSystem.defaultBlendFunc();
@@ -152,22 +161,18 @@ public class DisasterMeshRenderer {
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
     }
 
-    // =========================================================================
-    // 1. TORNADO EF5 REALISTA — SUPERCELULA VOLUMETRICA + FUNIL TEXTURIZADO + DEBRIS
-    // =========================================================================
-    private static void renderTornadoAndQueueVolumes(Matrix4f localMat, DisasterEntity d,
-                                                     float ex, float ey, float ez, float time,
-                                                     float sunX, float sunY, float sunZ, float dayLight) {
-        float lifeEnv = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 80.0F, 90.0F);
-        float cloudEnv = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 40.0F, 95.0F);
+    private static void renderTornadoCinema(Matrix4f localMat, DisasterEntity d,
+                                            float ex, float ey, float ez, float time,
+                                            float sunX, float sunY, float sunZ, float dayLight) {
+        float lifeEnv = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 105.0F, 120.0F);
+        float cloudEnv = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 55.0F, 125.0F);
         float flash = d.getFlash();
         int seed = d.getId() * 9173;
 
-        float descent = Mth.clamp(d.getAge() / 68.0F, 0.0F, 1.0F);
-        float retract = Mth.clamp((d.getMaxAge() - d.getAge()) / 85.0F, 0.0F, 1.0F);
+        float descent = Mth.clamp(d.getAge() / 85.0F, 0.0F, 1.0F);
+        float retract = Mth.clamp((d.getMaxAge() - d.getAge()) / 105.0F, 0.0F, 1.0F);
         float reach = Math.min(descent, retract);
 
-        // --- A) NUCLEO TEXTURIZADO DO FUNIL (vapor fibroso girando e subindo em espiral!) ---
         if (reach > 0.04F) {
             float bottomY = (1.0F - reach) * 56.0F;
             float topY = 63.0F;
@@ -182,181 +187,243 @@ public class DisasterMeshRenderer {
             Tesselator tess = Tesselator.getInstance();
             BufferBuilder buf = tess.getBuilder();
             buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-            // Camada interna densa + camada externa de vapor suave
-            renderTexturedFunnelTube(buf, localMat, time, bottomY, topY, 1.00F, 0.80F * lifeEnv, 0.052F, 0.036F, flash, sunX, sunZ, dayLight);
-            renderTexturedFunnelTube(buf, localMat, time, bottomY, topY + 2.5F, 1.32F, 0.36F * lifeEnv, 0.038F, 0.026F, flash, sunX, sunZ, dayLight);
+            renderTexturedFunnelTube(buf, localMat, time, bottomY, topY, 1.00F, 0.84F * lifeEnv, 0.026F, 0.017F, flash, sunX, sunZ, dayLight);
+            renderTexturedFunnelTube(buf, localMat, time, bottomY, topY + 3.0F, 1.34F, 0.36F * lifeEnv, 0.019F, 0.012F, flash, sunX, sunZ, dayLight);
             BufferUploader.drawWithShader(buf.end());
         }
 
-        // Ponto de origem do relampago interno na supercelula
-        float boltX = Mth.sin(seed + (d.getAge() / 55) * 2.3F) * 24.0F;
-        float boltY = 68.0F;
-        float boltZ = Mth.cos(seed + (d.getAge() / 55) * 1.9F) * 24.0F;
+        int boltPhase = d.getAge() / 58;
+        float boltX = Mth.sin(seed + boltPhase * 2.3F) * 28.0F;
+        float boltY = 66.0F;
+        float boltZ = Mth.cos(seed + boltPhase * 1.9F) * 28.0F;
+        if (flash > 0.18F) {
+            queueForkedBolt(ex + boltX, ey + 78.0F, ez + boltZ,
+                    ex + boltX * 1.35F, ey + 44.0F, ez + boltZ * 1.35F,
+                    flash, seed + boltPhase * 71);
+        }
 
-        // --- B) SUPERCELULA VOLUMETRICA REAL (265 massas 3D fofas com topo iluminado e base escura!) ---
-        // B1. Bigorna / Shelf Cloud gigante (Y = +66 a +102, raio ate 96 blocos!)
-        final int anvilPuffs = 155;
-        for (int i = 0; i < anvilPuffs; i++) {
+        // ZONA 1: Torres Cumulonimbus Altas & Bigorna Iluminada (Y = +82 a +128, raio 125)
+        final int anvilCount = 165;
+        for (int i = 0; i < anvilCount; i++) {
             float h1 = hash(seed + i * 17 + 1);
             float h2 = hash(seed + i * 31 + 3);
             float h3 = hash(seed + i * 47 + 7);
             float h4 = hash(seed + i * 61 + 11);
 
-            // Distribuicao natural em disco grosso espesso (3 camadas de altura sobrepostas)
             float radNorm = Mth.sqrt(h1);
-            float rad = (12.0F + radNorm * 88.0F) * (0.55F + 0.45F * cloudEnv);
-            // Rotacao diferencial realista: mais rapida perto do mesociclone, lenta na borda
-            float spin = time * (0.0045F + (1.0F - radNorm) * 0.011F);
+            float rad = (10.0F + radNorm * 116.0F) * (0.58F + 0.42F * cloudEnv);
+            float spin = time * (0.0018F + (1.0F - radNorm) * 0.0042F);
             float ang = h2 * TWO_PI + spin;
 
             float lx = Mth.cos(ang) * rad;
             float lz = Mth.sin(ang) * rad;
-            // Espessura real de nuvem tempestuosa: base curva + torres cumulus no topo!
-            float altNorm = h3; // 0 = barriga baixa, 1 = topo cumulus iluminado
-            float ly = 64.0F + radNorm * 7.5F + altNorm * 28.0F + Mth.sin(ang * 3.0F + time * 0.02F) * 2.8F;
+            float dome = (1.0F - radNorm * radNorm) * 22.0F;
+            float altNorm = h3;
+            float ly = 78.0F + dome * (0.45F + 0.55F * altNorm) + altNorm * 28.0F + Mth.sin(ang * 3.0F + time * 0.008F) * 2.5F;
 
-            float size = (19.0F + h4 * 23.0F) * (0.60F + 0.40F * cloudEnv);
+            float size = (23.0F + h4 * 26.0F) * (0.62F + 0.38F * cloudEnv);
 
-            // Iluminacao 3D volumetrica realista (topo claro prateado, barriga escura azul-chumbo!)
-            float sunSide = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.30F + 0.55F, 0.25F, 1.0F);
-            float heightLight = 0.22F + altNorm * 0.62F + (1.0F - altNorm) * radNorm * 0.16F;
-            float lum = Mth.clamp(heightLight * (0.68F + 0.42F * sunSide) * dayLight, 0.10F, 0.95F);
+            float sunSide = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.32F + 0.58F, 0.25F, 1.05F);
+            float lum = Mth.clamp((0.30F + altNorm * 0.64F) * (0.68F + 0.38F * sunSide) * dayLight, 0.12F, 0.98F);
 
-            // Leve tom azul-esverdeado real de granizo na barriga da supercelula!
-            float stormTintR = Mth.lerp(altNorm, 0.82F, 0.98F);
-            float stormTintG = Mth.lerp(altNorm, 0.92F, 1.00F);
-            float stormTintB = Mth.lerp(altNorm, 1.02F, 1.04F);
-
-            // Relampago ilumina pufes proximos de dentro para fora!
             float bDist = Mth.sqrt((lx - boltX) * (lx - boltX) + (ly - boltY) * (ly - boltY) + (lz - boltZ) * (lz - boltZ));
-            float lGlow = flash * Mth.clamp(1.0F - bDist / 52.0F, 0.0F, 1.0F);
+            float lGlow = flash * Mth.clamp(1.0F - bDist / 68.0F, 0.0F, 1.0F);
 
-            float cr = Mth.clamp(lum * stormTintR + lGlow * 0.72F, 0.0F, 1.0F);
-            float cg = Mth.clamp(lum * stormTintG + lGlow * 0.80F, 0.0F, 1.0F);
-            float cb = Mth.clamp(lum * stormTintB + lGlow * 0.96F, 0.0F, 1.0F);
-            float edgeFade = Mth.clamp((1.05F - radNorm) * 2.5F, 0.25F, 1.0F);
-            float alpha = Mth.clamp((0.68F + (1.0F - altNorm) * 0.18F) * edgeFade * cloudEnv, 0.0F, 0.88F);
+            float cr = Mth.clamp(lum * Mth.lerp(altNorm, 0.84F, 1.00F) + lGlow * 0.72F, 0.0F, 1.0F);
+            float cg = Mth.clamp(lum * Mth.lerp(altNorm, 0.91F, 1.00F) + lGlow * 0.82F, 0.0F, 1.0F);
+            float cb = Mth.clamp(lum * Mth.lerp(altNorm, 1.00F, 1.03F) + lGlow * 0.98F, 0.0F, 1.0F);
 
-            float gentleRoll = (h4 - 0.5F) * 0.55F + Mth.sin(time * 0.015F + i) * 0.10F;
-            addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.28F, size * 0.86F, gentleRoll,
-                    cr, cg, cb, alpha, i & 3, (i & 4) != 0);
+            float edgeFade = Mth.clamp((1.06F - radNorm) * 2.4F, 0.22F, 1.0F);
+            float alpha = Mth.clamp((0.76F + (1.0F - altNorm) * 0.14F) * edgeFade * cloudEnv, 0.0F, 0.92F);
+
+            addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.32F, size * 0.94F,
+                    (h4 - 0.5F) * 0.35F, cr, cg, cb, alpha, i & 15, (i & 16) != 0);
         }
 
-        // B2. Wall Cloud rebaixada & Bandas de Entrada em Espiral (Y = +53 a +69, girando!)
-        final int wallPuffs = 110;
-        for (int i = 0; i < wallPuffs; i++) {
-            float frac = (float) i / wallPuffs;
-            int arm = i % 3;
-            float h1 = hash(seed + i * 29 + 101);
-            float h2 = hash(seed + i * 53 + 211);
+        // ZONA 2: Deck Estratificado "Mothership" (3 degraus concentricos de supercelula)
+        final int shelfCount = 135;
+        for (int i = 0; i < shelfCount; i++) {
+            float h1 = hash(seed + i * 23 + 307);
+            float h2 = hash(seed + i * 41 + 409);
+            float h3 = hash(seed + i * 73 + 503);
 
-            float rFrac = frac;
-            float rad = (8.0F + rFrac * 38.0F) * (0.50F + 0.50F * cloudEnv);
-            // Espiral logaritmica alimentando o centro do tornado!
-            float spiralAng = arm * (TWO_PI / 3.0F) + rFrac * 3.8F - time * (0.024F + (1.0F - rFrac) * 0.022F) + (h1 - 0.5F) * 0.65F;
+            int tier = i % 3;
+            float tierRad = (34.0F + tier * 24.0F + h1 * 22.0F) * (0.58F + 0.42F * cloudEnv);
+            float tierY = 61.5F + tier * 6.8F + (h3 - 0.5F) * 5.0F;
+            float spin = time * (0.0055F - tier * 0.0012F);
+            float ang = ((float) i / shelfCount) * TWO_PI * 3.0F + spin + (h2 - 0.5F) * 0.5F;
+
+            float lx = Mth.cos(ang) * tierRad;
+            float lz = Mth.sin(ang) * tierRad;
+            float size = (17.5F + tier * 5.5F + h2 * 10.0F) * (0.60F + 0.40F * cloudEnv);
+
+            float sunSide = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.30F + 0.52F, 0.22F, 1.0F);
+            float lum = Mth.clamp((0.18F + tier * 0.11F + h3 * 0.09F) * (0.68F + 0.42F * sunSide) * dayLight, 0.09F, 0.85F);
+
+            float bDist = Mth.sqrt((lx - boltX) * (lx - boltX) + (tierY - boltY) * (tierY - boltY) + (lz - boltZ) * (lz - boltZ));
+            float lGlow = flash * Mth.clamp(1.0F - bDist / 60.0F, 0.0F, 1.0F);
+
+            float cr = Mth.clamp(lum * 0.80F + lGlow * 0.72F, 0.0F, 1.0F);
+            float cg = Mth.clamp(lum * 0.93F + lGlow * 0.82F, 0.0F, 1.0F);
+            float cb = Mth.clamp(lum * 1.02F + lGlow * 0.98F, 0.0F, 1.0F);
+            float alpha = Mth.clamp(0.84F * cloudEnv, 0.0F, 0.90F);
+
+            addCloudPuff(ex + lx, ey + tierY, ez + lz, size * 1.48F, size * 0.76F,
+                    (h1 - 0.5F) * 0.25F, cr, cg, cb, alpha, (i * 3 + 1) & 15, (i & 8) != 0);
+        }
+
+        // ZONA 3: Wall Cloud Rebaixada & Bracos Espirais do Mesociclone
+        final int wallCount = 110;
+        for (int i = 0; i < wallCount; i++) {
+            float frac = (float) i / wallCount;
+            int arm = i % 3;
+            float h1 = hash(seed + i * 29 + 701);
+            float h2 = hash(seed + i * 53 + 809);
+
+            float rad = (7.5F + frac * 42.0F) * (0.52F + 0.48F * cloudEnv);
+            float spiralAng = arm * (TWO_PI / 3.0F) + frac * 4.2F - time * (0.0085F + (1.0F - frac) * 0.0095F) + (h1 - 0.5F) * 0.55F;
 
             float lx = Mth.cos(spiralAng) * rad;
             float lz = Mth.sin(spiralAng) * rad;
-            float ly = 54.0F + rFrac * 12.5F + (h2 - 0.5F) * 6.5F;
-            float size = (11.5F + rFrac * 12.5F + h1 * 5.0F) * (0.55F + 0.45F * cloudEnv);
+            float ly = 49.0F + frac * 14.5F + (h2 - 0.5F) * 5.8F;
+            float size = (12.0F + frac * 13.5F + h1 * 5.5F) * (0.55F + 0.45F * cloudEnv);
 
             float bDist = Mth.sqrt((lx - boltX) * (lx - boltX) + (ly - boltY) * (ly - boltY) + (lz - boltZ) * (lz - boltZ));
-            float lGlow = flash * Mth.clamp(1.0F - bDist / 46.0F, 0.0F, 1.0F);
+            float lGlow = flash * Mth.clamp(1.0F - bDist / 52.0F, 0.0F, 1.0F);
 
-            float baseLum = (0.17F + rFrac * 0.14F + h2 * 0.08F) * dayLight;
-            float cr = Mth.clamp(baseLum * 0.84F + lGlow * 0.72F, 0.0F, 1.0F);
-            float cg = Mth.clamp(baseLum * 0.94F + lGlow * 0.80F, 0.0F, 1.0F);
-            float cb = Mth.clamp(baseLum * 1.02F + lGlow * 0.96F, 0.0F, 1.0F);
-            float alpha = Mth.clamp(0.76F * cloudEnv, 0.0F, 0.86F);
+            float lum = (0.14F + frac * 0.14F + h2 * 0.07F) * dayLight;
+            float cr = Mth.clamp(lum * 0.80F + lGlow * 0.72F, 0.0F, 1.0F);
+            float cg = Mth.clamp(lum * 0.94F + lGlow * 0.82F, 0.0F, 1.0F);
+            float cb = Mth.clamp(lum * 1.02F + lGlow * 0.98F, 0.0F, 1.0F);
+            float alpha = Mth.clamp(0.84F * cloudEnv, 0.0F, 0.90F);
 
-            addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.20F, size * 0.82F,
-                    (h1 - 0.5F) * 0.60F, cr, cg, cb, alpha, (i + 1) & 3, (i & 2) != 0);
+            addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.32F, size * 0.80F,
+                    (h1 - 0.5F) * 0.35F, cr, cg, cb, alpha, (i + 5) & 15, (i & 4) != 0);
         }
 
-        // --- C) VOLUMES GIRANDO AO REDOR DO FUNIL + COLAR SUPERIOR + NUVEM DE POEIRA NA BASE ---
+        // ZONA 4: Faixa Alimentadora ("Beaver's Tail") + Cortina Escura de Chuva (RFD)
+        float dx = d.getDirX(), dz = d.getDirZ();
+        float rx = -dz, rz = dx;
+        for (int i = 0; i < 34; i++) {
+            float f = (float) i / 33.0F;
+            float h1 = hash(seed + i * 37 + 1009);
+            float dist = 26.0F + f * 66.0F;
+            float curve = Mth.sin(f * 2.2F) * 14.0F;
+            float lx = rx * dist + dx * curve + (h1 - 0.5F) * 8.0F;
+            float lz = rz * dist + dz * curve + (hash(seed + i * 67) - 0.5F) * 8.0F;
+            float ly = 45.0F + f * 12.0F + (h1 - 0.5F) * 4.0F;
+            float sz = (12.0F + f * 11.0F) * cloudEnv;
+            float lum = (0.16F + f * 0.12F) * dayLight;
+            addCloudPuff(ex + lx, ey + ly, ez + lz, sz * 1.60F, sz * 0.68F, (h1 - 0.5F) * 0.20F,
+                    lum * 0.82F, lum * 0.93F, lum * 1.02F, (1.0F - f * 0.55F) * 0.72F * cloudEnv, i & 15, false);
+        }
+        for (int i = 0; i < 28; i++) {
+            float h1 = hash(seed + i * 43 + 1213);
+            float h2 = hash(seed + i * 83 + 1301);
+            float cyc = (h1 + time * 0.008F) % 1.0F;
+            float ang = (float) Math.atan2(-dz, -dx) + (h2 - 0.5F) * 1.25F;
+            float rad = 28.0F + h1 * 32.0F;
+            float ly = 56.0F * (1.0F - cyc);
+            float sz = 14.0F + h2 * 10.0F;
+            float lum = 0.22F * dayLight;
+            float a = Mth.sin(cyc * (float) Math.PI) * 0.28F * cloudEnv;
+            addCloudPuff(ex + Mth.cos(ang) * rad, ey + ly, ez + Mth.sin(ang) * rad,
+                    sz * 0.90F, sz * 1.65F, 0.0F, lum * 0.82F, lum * 0.92F, lum * 1.02F, a, (i + 7) & 15, false);
+        }
+
+        // VOLUMES DO FUNIL + 2 SUB-VORTICES + SAIA DE TERRA E DETRITOS
         if (reach > 0.05F) {
             float bottomY = (1.0F - reach) * 56.0F;
             float topY = 61.0F;
 
-            // C1. 125 pufes de vapor/condensacao subindo em espiral rapida ao redor do funil curvo!
-            final int funnelPuffs = 125;
+            final int funnelPuffs = 155;
             for (int i = 0; i < funnelPuffs; i++) {
-                float h1 = hash(seed + i * 37 + 409);
-                float h2 = hash(seed + i * 71 + 503);
-
-                // Ciclo continuo de subida de cada pufe ao longo do funil (0 -> 1)
-                float h = (h1 + time * (0.0085F + (i % 5) * 0.0014F)) % 1.0F;
+                float h1 = hash(seed + i * 37 + 1511);
+                float h2 = hash(seed + i * 71 + 1607);
+                float h = (h1 + time * (0.0046F + (i % 5) * 0.0008F)) % 1.0F;
                 float ly = Mth.lerp(h, bottomY, topY);
                 float sx = funnelSpineX(h, time);
                 float sz = funnelSpineZ(h, time);
 
                 float profR = funnelProfileRadius(h);
-                float orbitR = profR * (0.72F + h2 * 0.62F);
-                float ang = (i * 1.618F) + h * 9.5F - time * (0.24F - h * 0.13F);
+                float orbitR = profR * (0.70F + h2 * 0.58F);
+                float ang = (i * 1.618F) + h * 8.5F - time * (0.115F - h * 0.055F);
 
                 float lx = sx + Mth.cos(ang) * orbitR;
                 float lz = sz + Mth.sin(ang) * orbitR;
+                float size = (4.2F + profR * 0.54F) * (0.80F + h2 * 0.40F);
 
-                float size = (3.8F + profR * 0.52F) * (0.78F + h2 * 0.42F);
-                float sunRim = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.30F + 0.72F, 0.42F, 1.12F);
-                float lum = Mth.clamp((0.36F + (1.0F - h) * 0.16F) * sunRim * dayLight, 0.14F, 0.85F);
-                float lGlow = flash * h * 0.58F;
+                float sunRim = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.34F + 0.68F, 0.36F, 1.12F);
+                float lum = Mth.clamp((0.30F + (1.0F - h) * 0.16F) * sunRim * dayLight, 0.12F, 0.85F);
+                float lGlow = flash * h * 0.62F;
 
-                // Mais escuro e denso no topo (emendando na wall cloud), levemente empoeirado perto do chao
-                float dirtMix = Mth.clamp(1.0F - h * 4.5F, 0.0F, 1.0F);
-                float cr = Mth.clamp(Mth.lerp(dirtMix, lum * 0.90F, lum * 1.08F) + lGlow * 0.70F, 0.0F, 1.0F);
-                float cg = Mth.clamp(Mth.lerp(dirtMix, lum * 0.95F, lum * 0.96F) + lGlow * 0.78F, 0.0F, 1.0F);
-                float cb = Mth.clamp(Mth.lerp(dirtMix, lum * 1.00F, lum * 0.82F) + lGlow * 0.94F, 0.0F, 1.0F);
+                float dirtMix = Mth.clamp(1.0F - h * 4.0F, 0.0F, 1.0F);
+                float cr = Mth.clamp(Mth.lerp(dirtMix, lum * 0.88F, lum * 1.08F) + lGlow * 0.72F, 0.0F, 1.0F);
+                float cg = Mth.clamp(Mth.lerp(dirtMix, lum * 0.94F, lum * 0.95F) + lGlow * 0.80F, 0.0F, 1.0F);
+                float cb = Mth.clamp(Mth.lerp(dirtMix, lum * 1.00F, lum * 0.80F) + lGlow * 0.96F, 0.0F, 1.0F);
 
-                float fadeEnds = Mth.clamp(h * 6.0F, 0.18F, 1.0F) * Mth.clamp((1.0F - h) * 5.0F, 0.30F, 1.0F);
-                float alpha = Mth.clamp(0.46F * fadeEnds * lifeEnv, 0.0F, 0.72F);
+                float fadeEnds = Mth.clamp(h * 6.0F, 0.20F, 1.0F) * Mth.clamp((1.0F - h) * 4.5F, 0.32F, 1.0F);
+                float alpha = Mth.clamp(0.54F * fadeEnds * lifeEnv, 0.0F, 0.78F);
 
-                addCloudPuff(ex + lx, ey + ly, ez + lz, size, size * 0.92F,
-                        time * 0.12F + i, cr, cg, cb, alpha, i & 3, (i & 1) != 0);
+                addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.05F, size * 0.92F,
+                        time * 0.055F + i, cr, cg, cb, alpha, i & 15, (i & 1) != 0);
             }
 
-            // C2. NUVEM DENSA DE DETRITOS E POEIRA FERVILHANDO NO SOLO (base real de EF5!)
-            if (reach > 0.65F) {
-                float dustEnv = Mth.clamp((reach - 0.65F) / 0.35F, 0.0F, 1.0F) * lifeEnv;
-                final int debrisPuffs = 82;
-                for (int i = 0; i < debrisPuffs; i++) {
-                    float h1 = hash(seed + i * 43 + 811);
-                    float h2 = hash(seed + i * 83 + 907);
-                    float cycle = (h1 + time * 0.022F) % 1.0F;
+            for (int sv = 0; sv < 2; sv++) {
+                float svAngBase = sv * (float) Math.PI - time * 0.095F;
+                for (int k = 0; k < 16; k++) {
+                    float f = (float) k / 15.0F;
+                    float ly = bottomY + f * 30.0F;
+                    float rOff = funnelProfileRadius(f * 0.5F) * 1.38F;
+                    float ang = svAngBase + f * 2.8F;
+                    float lx = funnelSpineX(f * 0.5F, time) + Mth.cos(ang) * rOff;
+                    float lz = funnelSpineZ(f * 0.5F, time) + Mth.sin(ang) * rOff;
+                    float sz = 2.6F + f * 2.8F;
+                    float a = Mth.sin(f * (float) Math.PI) * 0.42F * lifeEnv;
+                    float lum = 0.34F * dayLight;
+                    addCloudPuff(ex + lx, ey + ly, ez + lz, sz, sz * 1.1F, time * 0.08F + k,
+                            lum * 0.94F, lum * 0.96F, lum, a, (k + sv * 5) & 15, false);
+                }
+            }
 
-                    float ang = h2 * TWO_PI - time * (0.28F - cycle * 0.14F);
-                    float rad = 3.2F + cycle * 19.5F + h1 * 4.0F;
+            if (reach > 0.62F) {
+                float dustEnv = Mth.clamp((reach - 0.62F) / 0.38F, 0.0F, 1.0F) * lifeEnv;
+                for (int i = 0; i < 125; i++) {
+                    float h1 = hash(seed + i * 43 + 1811);
+                    float h2 = hash(seed + i * 83 + 1907);
+                    float cycle = (h1 + time * 0.012F) % 1.0F;
+
+                    float ang = h2 * TWO_PI - time * (0.145F - cycle * 0.075F);
+                    float rad = 3.0F + cycle * 22.5F + h1 * 4.5F;
                     float lx = funnelSpineX(0.03F, time) + Mth.cos(ang) * rad;
                     float lz = funnelSpineZ(0.03F, time) + Mth.sin(ang) * rad;
-                    float ly = 0.8F + cycle * 14.5F + Mth.sin(ang * 2.0F + time * 0.2F) * 1.8F;
+                    float ly = 0.6F + cycle * 17.5F + Mth.sin(ang * 2.0F + time * 0.08F) * 2.0F;
 
-                    float size = (5.0F + cycle * 9.5F) * (0.75F + h2 * 0.45F);
-                    float sunRim = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.26F + 0.75F, 0.45F, 1.10F);
+                    float size = (5.5F + cycle * 11.5F) * (0.78F + h2 * 0.44F);
+                    float sunRim = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.28F + 0.72F, 0.42F, 1.10F);
 
-                    // Cor realista de terra, grama e entulho pulverizado!
-                    float cr = Mth.clamp(0.38F * sunRim * dayLight, 0.08F, 0.72F);
-                    float cg = Mth.clamp(0.33F * sunRim * dayLight, 0.07F, 0.66F);
-                    float cb = Mth.clamp(0.28F * sunRim * dayLight, 0.06F, 0.58F);
-                    float alpha = Mth.clamp((1.0F - cycle) * 0.68F * dustEnv, 0.0F, 0.78F);
+                    float cr = Mth.clamp(0.34F * sunRim * dayLight, 0.07F, 0.68F);
+                    float cg = Mth.clamp(0.29F * sunRim * dayLight, 0.06F, 0.62F);
+                    float cb = Mth.clamp(0.24F * sunRim * dayLight, 0.05F, 0.54F);
+                    float alpha = Mth.clamp((1.0F - cycle * 0.92F) * 0.74F * dustEnv, 0.0F, 0.84F);
 
-                    addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.15F, size * 0.90F,
-                            time * 0.16F * ((i & 1) == 0 ? 1.0F : -1.0F) + i, cr, cg, cb, alpha, (i + 2) & 3, (i & 2) != 0);
+                    addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.22F, size * 0.88F,
+                            time * 0.08F * ((i & 1) == 0 ? 1.0F : -1.0F) + i, cr, cg, cb, alpha, (i + 3) & 15, (i & 2) != 0);
                 }
 
-                // C3. 40 pequenos pedacos escuros de detritos girando em alta velocidade em volta do funil!
-                for (int i = 0; i < 40; i++) {
-                    float h1 = hash(seed + i * 97 + 1201);
-                    float h2 = hash(seed + i * 59 + 1307);
-                    float h = (h1 + time * 0.016F) % 0.78F;
+                for (int i = 0; i < 48; i++) {
+                    float h1 = hash(seed + i * 97 + 2201);
+                    float h2 = hash(seed + i * 59 + 2307);
+                    float h = (h1 + time * 0.009F) % 0.78F;
                     float ly = 2.0F + h * 48.0F;
-                    float orbitR = funnelProfileRadius(h) * (1.25F + h2 * 1.10F);
-                    float ang = h2 * TWO_PI - time * (0.36F - h * 0.15F);
+                    float orbitR = funnelProfileRadius(h) * (1.28F + h2 * 1.15F);
+                    float ang = h2 * TWO_PI - time * (0.20F - h * 0.08F);
                     float lx = funnelSpineX(h, time) + Mth.cos(ang) * orbitR;
                     float lz = funnelSpineZ(h, time) + Mth.sin(ang) * orbitR;
-                    float dSize = 0.65F + h1 * 0.95F;
-                    addCloudPuff(ex + lx, ey + ly, ez + lz, dSize, dSize * 0.65F,
-                            time * 0.45F + i, 0.14F * dayLight, 0.12F * dayLight, 0.10F * dayLight,
-                            0.85F * dustEnv, i & 3, false);
+                    float dSize = 0.65F + h1 * 1.05F;
+                    addCloudPuff(ex + lx, ey + ly, ez + lz, dSize, dSize * 0.62F,
+                            time * 0.28F + i, 0.12F * dayLight, 0.10F * dayLight, 0.09F * dayLight,
+                            0.88F * dustEnv, i & 15, false);
                 }
             }
         }
@@ -366,8 +433,8 @@ public class DisasterMeshRenderer {
                                                  float bottomY, float topY, float radMult, float baseAlpha,
                                                  float uSpeed, float vSpeed, float flash,
                                                  float sunX, float sunZ, float dayLight) {
-        final int rings = 24;
-        final int segs = 22;
+        final int rings = 26;
+        final int segs = 24;
 
         for (int i = 0; i < rings; i++) {
             float h0 = (float) i / rings;
@@ -383,16 +450,15 @@ public class DisasterMeshRenderer {
             float r0 = funnelProfileRadius(h0) * radMult;
             float r1 = funnelProfileRadius(h1) * radMult;
 
-            // Fades suaves no topo (some dentro da wall cloud) e na base (some dentro da poeira)
-            float env0 = Mth.clamp(h0 * 6.5F, 0.15F, 1.0F) * Mth.clamp((1.0F - h0) * 4.5F, 0.0F, 1.0F);
-            float env1 = Mth.clamp(h1 * 6.5F, 0.15F, 1.0F) * Mth.clamp((1.0F - h1) * 4.5F, 0.0F, 1.0F);
+            float env0 = Mth.clamp(h0 * 6.5F, 0.16F, 1.0F) * Mth.clamp((1.0F - h0) * 4.5F, 0.0F, 1.0F);
+            float env1 = Mth.clamp(h1 * 6.5F, 0.16F, 1.0F) * Mth.clamp((1.0F - h1) * 4.5F, 0.0F, 1.0F);
 
-            float v0 = h0 * 2.6F - time * vSpeed;
-            float v1 = h1 * 2.6F - time * vSpeed;
+            float v0 = h0 * 2.8F - time * vSpeed;
+            float v1 = h1 * 2.8F - time * vSpeed;
 
             for (int s = 0; s < segs; s++) {
-                float u0 = (float) s / segs * 2.5F - time * uSpeed;
-                float u1 = (float) (s + 1) / segs * 2.5F - time * uSpeed;
+                float u0 = (float) s / segs * 2.6F - time * uSpeed;
+                float u1 = (float) (s + 1) / segs * 2.6F - time * uSpeed;
                 float a0 = (float) s / segs * TWO_PI;
                 float a1 = (float) (s + 1) / segs * TWO_PI;
 
@@ -410,44 +476,41 @@ public class DisasterMeshRenderer {
                                           float flash, float sunX, float sunZ, float dayLight, float time) {
         float ca = Mth.cos(angle);
         float sa = Mth.sin(angle);
-        float wob = 1.0F + 0.075F * Mth.sin(angle * 3.0F + h * 9.0F - time * 0.24F);
+        float wob = 1.0F + 0.070F * Mth.sin(angle * 3.0F + h * 8.0F - time * 0.11F);
         float x = cx + ca * rad * wob;
         float z = cz + sa * rad * wob;
 
-        float sunRim = Mth.clamp((ca * sunX + sa * sunZ) * 0.32F + 0.68F, 0.34F, 1.15F);
-        float lum = (0.34F + (1.0F - h) * 0.16F) * sunRim * dayLight;
-        float lGlow = flash * h * 0.62F;
+        float sunRim = Mth.clamp((ca * sunX + sa * sunZ) * 0.34F + 0.66F, 0.32F, 1.15F);
+        float lum = (0.30F + (1.0F - h) * 0.16F) * sunRim * dayLight;
+        float lGlow = flash * h * 0.64F;
 
-        float r = Mth.clamp(lum * 0.88F + lGlow * 0.72F, 0.0F, 1.0F);
-        float g = Mth.clamp(lum * 0.93F + lGlow * 0.80F, 0.0F, 1.0F);
+        float r = Mth.clamp(lum * 0.86F + lGlow * 0.72F, 0.0F, 1.0F);
+        float g = Mth.clamp(lum * 0.92F + lGlow * 0.80F, 0.0F, 1.0F);
         float b = Mth.clamp(lum * 0.98F + lGlow * 0.96F, 0.0F, 1.0F);
 
-        buf.vertex(mat, x, y, z).uv(u, v).color(r, g, b, Mth.clamp(alpha, 0.0F, 0.92F)).endVertex();
+        buf.vertex(mat, x, y, z).uv(u, v).color(r, g, b, Mth.clamp(alpha, 0.0F, 0.94F)).endVertex();
     }
 
     private static float funnelSpineX(float h, float time) {
-        return Mth.sin(h * 3.0F - time * 0.075F) * 5.0F * Mth.sin(h * (float) Math.PI)
-                + Mth.cos(h * 5.2F + time * 0.055F) * 1.4F * h;
+        return Mth.sin(h * 2.8F - time * 0.024F) * 5.2F * Mth.sin(h * (float) Math.PI)
+                + Mth.cos(h * 4.8F + time * 0.018F) * 1.4F * h;
     }
 
     private static float funnelSpineZ(float h, float time) {
-        return Mth.cos(h * 2.7F - time * 0.068F) * 5.0F * Mth.sin(h * (float) Math.PI)
-                + Mth.sin(h * 4.8F - time * 0.050F) * 1.4F * h;
+        return Mth.cos(h * 2.6F - time * 0.021F) * 5.2F * Mth.sin(h * (float) Math.PI)
+                + Mth.sin(h * 4.4F - time * 0.016F) * 1.4F * h;
     }
 
     private static float funnelProfileRadius(float h) {
-        float base = 3.4F + 9.2F * (float) Math.pow(h, 1.35D);
-        float flare = (float) Math.pow(Math.max(0.0F, h - 0.55F) / 0.45F, 2.2D) * 17.5F;
+        float base = 4.2F + 10.2F * (float) Math.pow(h, 1.35D);
+        float flare = (float) Math.pow(Math.max(0.0F, h - 0.52F) / 0.48F, 2.15D) * 20.5F;
         return base + flare;
     }
 
-    // =========================================================================
-    // 2. TSUNAMI REALISTA — AGUA OCEANICA HD + ESPUMA ROLANDO + 240 VOLUMES DE SPRAY
-    // =========================================================================
-    private static void renderTsunamiAndQueueVolumes(Matrix4f localMat, DisasterEntity d,
-                                                     float ex, float ey, float ez, float time,
-                                                     float sunX, float sunY, float sunZ, float dayLight) {
-        float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 26.0F, 45.0F);
+    private static void renderTsunamiCinema(Matrix4f localMat, DisasterEntity d,
+                                            float ex, float ey, float ez, float time,
+                                            float sunX, float sunY, float sunZ, float dayLight) {
+        float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 36.0F, 65.0F);
         if (env <= 0.02F) return;
 
         float fx = d.getDirX();
@@ -456,20 +519,19 @@ public class DisasterMeshRenderer {
         float rz = fx;
         int seed = d.getId() * 4421;
 
-        final int spanSlices = 28;
-        final int profileSteps = 18;
-        final float halfWidth = 42.0F;
-        final float maxH = 23.0F * env;
+        final int spanSlices = 40;
+        final int profileSteps = 24;
+        final float halfWidth = 55.0F;
+        final float maxH = 28.0F * env;
 
         Tesselator tess = Tesselator.getInstance();
         BufferBuilder buf = tess.getBuilder();
 
-        // --- A) CORPO PESADO DE AGUA OCEANICA TEXTURIZADA (TSUNAMI REAL, NAO PLASTICO!) ---
         RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
         RenderSystem.setShaderTexture(0, TEX_TSUNAMI_WATER);
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        RenderSystem.depthMask(true); // Profundidade real para parecer agua densa e pesada!
+        RenderSystem.depthMask(true);
         RenderSystem.disableCull();
 
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
@@ -479,15 +541,14 @@ public class DisasterMeshRenderer {
             for (int p = 0; p < profileSteps; p++) {
                 float v0 = (float) p / profileSteps;
                 float v1 = (float) (p + 1) / profileSteps;
-                emitTsunamiBodyVert(buf, localMat, u0, v0, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
-                emitTsunamiBodyVert(buf, localMat, u1, v0, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
-                emitTsunamiBodyVert(buf, localMat, u1, v1, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
-                emitTsunamiBodyVert(buf, localMat, u0, v1, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
+                emitTsunamiBodyVert(buf, localMat, ex, ey, ez, u0, v0, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
+                emitTsunamiBodyVert(buf, localMat, ex, ey, ez, u1, v0, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
+                emitTsunamiBodyVert(buf, localMat, ex, ey, ez, u1, v1, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
+                emitTsunamiBodyVert(buf, localMat, ex, ey, ez, u0, v1, halfWidth, maxH, time, fx, fz, rx, rz, sunX, sunY, sunZ, dayLight, env);
             }
         }
         BufferUploader.drawWithShader(buf.end());
 
-        // --- B) CAMADA DE RENDA DE ESPUMA MARINHA CORRENDO NA CRISTA E NAS COSTAS DA ONDA ---
         RenderSystem.setShaderTexture(0, TEX_TSUNAMI_FOAM);
         RenderSystem.depthMask(false);
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
@@ -505,73 +566,67 @@ public class DisasterMeshRenderer {
         }
         BufferUploader.drawWithShader(buf.end());
 
-        // --- C) 240 PUFES VOLUMETRICOS 3D DE ESPUMA BRANCA, ROLO FRONTAL E NEVOA MARINHA! ---
-        // C1. 115 pufes de espuma estourando na crista curvada
-        for (int i = 0; i < 115; i++) {
+        for (int i = 0; i < 145; i++) {
             float h1 = hash(seed + i * 23 + 11);
             float h2 = hash(seed + i * 41 + 29);
-            float spanU = -0.92F + 1.84F * ((float) i / 114.0F) + (h1 - 0.5F) * 0.05F;
+            float spanU = -0.94F + 1.88F * ((float) i / 144.0F) + (h1 - 0.5F) * 0.045F;
             float edge = Mth.sqrt(Mth.clamp(1.0F - spanU * spanU * 0.90F, 0.0F, 1.0F));
             float crestH = tsunamiHeightAt(spanU, maxH, time);
 
-            float cycle = (h2 + time * 0.065F) % 1.0F;
+            float cycle = (h2 + time * 0.044F) % 1.0F;
             float lat = spanU * halfWidth;
-            // Espuma nasce no topo da crista, joga para frente e cai quebrando!
-            float fwd = 6.2F + cycle * 4.5F + (h1 - 0.5F) * 2.2F;
-            float ly = crestH * 0.96F - cycle * cycle * 5.8F + Mth.sin(cycle * (float) Math.PI) * 1.8F;
-            float size = (3.4F + cycle * 4.2F + h1 * 2.0F) * (0.55F + 0.45F * edge);
+            float fwd = 7.4F + cycle * 6.5F + (h1 - 0.5F) * 2.5F;
+            float ly = crestH * 0.97F - cycle * cycle * 8.2F + Mth.sin(cycle * (float) Math.PI) * 2.2F;
+            float size = (3.8F + cycle * 5.2F + h1 * 2.4F) * (0.55F + 0.45F * edge);
 
             float lgt = 0.80F + 0.20F * dayLight;
-            float alpha = Mth.clamp(Mth.sin(cycle * (float) Math.PI) * 0.88F * edge * env, 0.0F, 0.90F);
+            float alpha = Mth.clamp(Mth.sin(cycle * (float) Math.PI) * 0.90F * edge * env, 0.0F, 0.92F);
             addCloudPuff(ex + rx * lat + fx * fwd, ey + Math.max(0.5F, ly), ez + rz * lat + fz * fwd,
-                    size * 1.15F, size * 0.95F, time * 0.22F + i,
-                    0.88F * lgt, 0.95F * lgt, 0.99F * lgt, alpha, i & 3, (i & 1) != 0);
+                    size * 1.18F, size * 0.96F, time * 0.14F + i,
+                    0.88F * lgt, 0.95F * lgt, 0.99F * lgt, alpha, i & 15, (i & 1) != 0);
         }
 
-        // C2. 90 pufes espessos no rolo frontal turbulento ("turbulent bore") batendo no terreno!
-        for (int i = 0; i < 90; i++) {
+        for (int i = 0; i < 120; i++) {
             float h1 = hash(seed + i * 31 + 313);
             float h2 = hash(seed + i * 67 + 419);
-            float spanU = -0.94F + 1.88F * ((float) i / 89.0F) + (h1 - 0.5F) * 0.06F;
+            float spanU = -0.95F + 1.90F * ((float) i / 119.0F) + (h1 - 0.5F) * 0.055F;
             float edge = Mth.sqrt(Mth.clamp(1.0F - spanU * spanU * 0.88F, 0.0F, 1.0F));
 
-            float cycle = (h2 + time * 0.055F) % 1.0F;
+            float cycle = (h2 + time * 0.038F) % 1.0F;
             float lat = spanU * halfWidth;
-            float fwd = 4.5F + (1.0F - cycle) * 7.2F + (h1 - 0.5F) * 2.5F;
-            float ly = 1.2F + Mth.sin(cycle * (float) Math.PI) * 4.6F + h1 * 2.0F;
-            float size = (4.8F + h2 * 4.8F) * (0.55F + 0.45F * edge);
+            float fwd = 5.0F + (1.0F - cycle) * 10.5F + (h1 - 0.5F) * 3.0F;
+            float ly = 1.2F + Mth.sin(cycle * (float) Math.PI) * 5.8F + h1 * 2.4F;
+            float size = (5.5F + h2 * 6.0F) * (0.55F + 0.45F * edge);
 
-            float lgt = 0.76F + 0.24F * dayLight;
-            float alpha = Mth.clamp(Mth.sin(cycle * (float) Math.PI) * 0.86F * edge * env, 0.0F, 0.88F);
-            // Espuma da base levemente misturada com agua turva/areia para realismo absoluto!
+            float lgt = 0.75F + 0.25F * dayLight;
+            float alpha = Mth.clamp(Mth.sin(cycle * (float) Math.PI) * 0.88F * edge * env, 0.0F, 0.90F);
             addCloudPuff(ex + rx * lat + fx * fwd, ey + ly, ez + rz * lat + fz * fwd,
-                    size * 1.25F, size * 0.92F, -time * 0.26F + i,
-                    0.78F * lgt, 0.89F * lgt, 0.93F * lgt, alpha, (i + 1) & 3, (i & 2) != 0);
+                    size * 1.32F, size * 0.90F, -time * 0.18F + i,
+                    0.76F * lgt, 0.88F * lgt, 0.92F * lgt, alpha, (i + 3) & 15, (i & 2) != 0);
         }
 
-        // C3. 35 nuvens altas de nevoa/spray sopradas pelo vento no topo da muralha!
-        for (int i = 0; i < 35; i++) {
+        for (int i = 0; i < 55; i++) {
             float h1 = hash(seed + i * 53 + 701);
             float h2 = hash(seed + i * 89 + 809);
-            float spanU = -0.82F + 1.64F * h1;
+            float spanU = -0.88F + 1.76F * h1;
             float edge = Mth.sqrt(Mth.clamp(1.0F - spanU * spanU * 0.90F, 0.0F, 1.0F));
-            float cycle = (h2 + time * 0.032F) % 1.0F;
+            float cycle = (h2 + time * 0.022F) % 1.0F;
             float lat = spanU * halfWidth;
-            float fwd = 5.5F - cycle * 12.0F;
-            float ly = tsunamiHeightAt(spanU, maxH, time) + 1.5F + cycle * 7.5F;
-            float size = 6.5F + cycle * 7.5F;
+            float fwd = 6.5F - cycle * 16.0F;
+            float ly = tsunamiHeightAt(spanU, maxH, time) + 1.5F + cycle * 11.5F;
+            float size = 7.5F + cycle * 9.5F;
             float lgt = 0.82F + 0.18F * dayLight;
-            float alpha = Mth.sin(cycle * (float) Math.PI) * 0.32F * edge * env;
+            float alpha = Mth.sin(cycle * (float) Math.PI) * 0.34F * edge * env;
             addCloudPuff(ex + rx * lat + fx * fwd, ey + ly, ez + rz * lat + fz * fwd,
-                    size * 1.35F, size * 0.85F, (h1 - 0.5F) * 0.4F,
-                    0.86F * lgt, 0.94F * lgt, 0.98F * lgt, alpha, (i + 2) & 3, false);
+                    size * 1.40F, size * 0.85F, (h1 - 0.5F) * 0.30F,
+                    0.86F * lgt, 0.94F * lgt, 0.98F * lgt, alpha, (i + 7) & 15, false);
         }
     }
 
     private static float tsunamiHeightAt(float spanU, float maxH, float time) {
         float edge = Mth.sqrt(Mth.clamp(1.0F - spanU * spanU * 0.92F, 0.0F, 1.0F));
-        float undul = 1.0F + 0.11F * Mth.sin(spanU * 4.2F + time * 0.14F)
-                + 0.06F * Mth.cos(spanU * 8.8F - time * 0.20F);
+        float undul = 1.0F + 0.12F * Mth.sin(spanU * 4.0F + time * 0.085F)
+                + 0.065F * Mth.cos(spanU * 8.6F - time * 0.12F);
         return maxH * edge * undul;
     }
 
@@ -581,33 +636,30 @@ public class DisasterMeshRenderer {
         float height;
         if (profV < 0.38F) {
             float t = profV / 0.38F;
-            float ang = t * (float) (Math.PI * 0.92D);
-            // Face concava pesada curvando em tubo na crista
-            forward = 4.6F - Mth.sin(ang) * 5.6F + (t * t) * 8.2F;
-            height = (1.0F - Mth.cos(ang * 0.56F)) * localH * 1.03F;
+            float ang = t * (float) (Math.PI * 0.95D);
+            forward = 5.4F - Mth.sin(ang) * 6.8F + (t * t) * 9.6F;
+            height = (1.0F - Mth.cos(ang * 0.55F)) * localH * 1.04F;
         } else {
             float t = (profV - 0.38F) / 0.62F;
-            forward = 7.2F - t * 40.0F;
-            float swellBack = Mth.sin(t * 10.5F - time * 0.25F + spanU * 3.0F) * 0.65F * (1.0F - t);
-            height = localH * (float) Math.pow(1.0F - t, 1.38D) + swellBack;
+            forward = 8.2F - t * 54.0F;
+            float swellBack = Mth.sin(t * 11.0F - time * 0.16F + spanU * 3.0F) * 0.85F * (1.0F - t);
+            height = localH * (float) Math.pow(1.0F - t, 1.32D) + swellBack;
         }
-        float ripple = Mth.sin(spanU * 13.0F + profV * 11.0F - time * 0.38F) * 0.36F;
+        float ripple = Mth.sin(spanU * 14.0F + profV * 12.0F - time * 0.24F) * 0.40F;
         outFH[0] = forward;
-        outFH[1] = Math.max(-0.8F, height + ripple);
+        outFH[1] = Math.max(-1.0F, height + ripple);
     }
 
     private static void emitTsunamiBodyVert(BufferBuilder buf, Matrix4f mat,
+                                            float ex, float ey, float ez,
                                             float spanU, float profV, float halfW, float maxH, float time,
                                             float fx, float fz, float rx, float rz,
                                             float sunX, float sunY, float sunZ, float dayLight, float env) {
-        float[] fh = new float[2];
-        tsunamiProfilePoint(spanU, profV, maxH, time, fh);
-        float[] fh2 = new float[2];
-        tsunamiProfilePoint(spanU, Math.min(1.0F, profV + 0.02F), maxH, time, fh2);
+        tsunamiProfilePoint(spanU, profV, maxH, time, SCRATCH_FH0);
+        tsunamiProfilePoint(spanU, Math.min(1.0F, profV + 0.018F), maxH, time, SCRATCH_FH1);
 
-        // Normal real da superficie da onda para brilho especular do Sol e sombra no tubo!
-        float df = fh2[0] - fh[0];
-        float dh = fh2[1] - fh[1];
+        float df = SCRATCH_FH1[0] - SCRATCH_FH0[0];
+        float dh = SCRATCH_FH1[1] - SCRATCH_FH0[1];
         float nF = dh;
         float nY = -df;
         float nLen = Mth.sqrt(nF * nF + nY * nY);
@@ -616,62 +668,72 @@ public class DisasterMeshRenderer {
         float nz = fz * nF;
 
         float lat = spanU * halfW;
-        float x = rx * lat + fx * fh[0];
-        float z = rz * lat + fz * fh[0];
+        float x = rx * lat + fx * SCRATCH_FH0[0];
+        float y = SCRATCH_FH0[1];
+        float z = rz * lat + fz * SCRATCH_FH0[0];
+
+        float vtx = -(ex + x), vty = -(ey + y), vtz = -(ez + z);
+        float vLen = Mth.sqrt(vtx * vtx + vty * vty + vtz * vtz);
+        if (vLen > 1e-4F) { vtx /= vLen; vty /= vLen; vtz /= vLen; }
+
+        float ndotv = Math.abs(nx * vtx + nY * vty + nz * vtz);
+        float fresnel = (float) Math.pow(1.0F - Mth.clamp(ndotv, 0.0F, 1.0F), 2.8D) * 0.58F;
+
+        float hx = sunX + vtx, hy = sunY + vty, hz = sunZ + vtz;
+        float hLen = Mth.sqrt(hx * hx + hy * hy + hz * hz);
+        if (hLen > 1e-4F) { hx /= hLen; hy /= hLen; hz /= hLen; }
+        float spec = (float) Math.pow(Math.max(0.0F, nx * hx + nY * hy + nz * hz), 26.0D) * 0.78F * dayLight;
 
         float sunDot = Mth.clamp(nx * sunX + nY * sunY + nz * sunZ, -0.4F, 1.0F);
-        float diffuse = 0.42F + Math.max(0.0F, sunDot) * 0.68F;
-        // Sombra profunda dentro da concavidade da onda + brilho turquesa na crista fina!
-        float barrelShadow = (profV > 0.06F && profV < 0.28F) ? 0.68F : 1.0F;
-        float crestTranslucency = Mth.clamp(1.0F - Math.abs(profV - 0.35F) * 4.5F, 0.0F, 1.0F);
-        float spec = (float) Math.pow(Math.max(0.0F, sunDot), 7.0D) * 0.42F;
+        float diffuse = 0.34F + Math.max(0.0F, sunDot) * 0.66F;
+        float barrelShadow = (profV > 0.05F && profV < 0.27F) ? 0.54F : 1.0F;
+        float sssCrest = Mth.clamp(1.0F - Math.abs(profV - 0.35F) * 4.8F, 0.0F, 1.0F);
 
-        float r = Mth.clamp((0.42F + 0.38F * crestTranslucency) * diffuse * barrelShadow * dayLight + spec, 0.0F, 1.0F);
-        float g = Mth.clamp((0.72F + 0.45F * crestTranslucency) * diffuse * barrelShadow * dayLight + spec, 0.0F, 1.0F);
-        float b = Mth.clamp((0.80F + 0.32F * crestTranslucency) * diffuse * barrelShadow * dayLight + spec, 0.0F, 1.0F);
+        float skyR = 0.42F * dayLight, skyG = 0.60F * dayLight, skyB = 0.74F * dayLight;
+        float baseR = (0.34F + 0.36F * sssCrest) * diffuse * barrelShadow * dayLight;
+        float baseG = (0.64F + 0.46F * sssCrest) * diffuse * barrelShadow * dayLight;
+        float baseB = (0.74F + 0.34F * sssCrest) * diffuse * barrelShadow * dayLight;
 
-        float edgeFade = Mth.clamp((1.0F - Math.abs(spanU)) * 5.0F, 0.0F, 1.0F);
-        float tailFade = profV > 0.78F ? (1.0F - profV) / 0.22F : 1.0F;
-        float alpha = Mth.clamp((0.96F - 0.10F * crestTranslucency) * edgeFade * tailFade * env, 0.0F, 0.98F);
+        float r = Mth.clamp(Mth.lerp(fresnel, baseR, skyR) + spec, 0.0F, 1.0F);
+        float g = Mth.clamp(Mth.lerp(fresnel, baseG, skyG) + spec, 0.0F, 1.0F);
+        float b = Mth.clamp(Mth.lerp(fresnel, baseB, skyB) + spec, 0.0F, 1.0F);
 
-        // UV rolando para cima na frente da onda e para tras no dorso!
-        float texU = spanU * 5.2F;
-        float texV = profV * 4.4F - time * 0.042F;
+        float edgeFade = Mth.clamp((1.0F - Math.abs(spanU)) * 5.2F, 0.0F, 1.0F);
+        float tailFade = profV > 0.76F ? (1.0F - profV) / 0.24F : 1.0F;
+        float alpha = Mth.clamp((0.98F - 0.08F * sssCrest) * edgeFade * tailFade * env, 0.0F, 0.99F);
 
-        buf.vertex(mat, x, fh[1], z).uv(texU, texV).color(r, g, b, alpha).endVertex();
+        float texU = spanU * 6.8F;
+        float texV = profV * 5.6F - time * 0.026F;
+
+        buf.vertex(mat, x, y, z).uv(texU, texV).color(r, g, b, alpha).endVertex();
     }
 
     private static void emitTsunamiFoamLayerVert(BufferBuilder buf, Matrix4f mat,
                                                  float spanU, float profV, float halfW, float maxH, float time,
                                                  float fx, float fz, float rx, float rz, float dayLight, float env) {
-        float[] fh = new float[2];
-        tsunamiProfilePoint(spanU, profV, maxH, time, fh);
+        tsunamiProfilePoint(spanU, profV, maxH, time, SCRATCH_FH0);
         float lat = spanU * halfW;
-        float x = rx * lat + fx * (fh[0] + 0.24F);
-        float z = rz * lat + fz * (fh[0] + 0.24F);
-        float y = fh[1] + 0.22F;
+        float x = rx * lat + fx * (SCRATCH_FH0[0] + 0.26F);
+        float z = rz * lat + fz * (SCRATCH_FH0[0] + 0.26F);
+        float y = SCRATCH_FH0[1] + 0.24F;
 
-        // Espuma concentrada na crista quebrando, na base batendo e escorrendo pelas costas!
-        float crestFoam = Mth.clamp(1.0F - Math.abs(profV - 0.37F) * 4.2F, 0.0F, 1.0F);
+        float crestFoam = Mth.clamp(1.0F - Math.abs(profV - 0.37F) * 4.4F, 0.0F, 1.0F);
         float toeFoam = Mth.clamp(1.0F - profV * 6.5F, 0.0F, 1.0F);
-        float backStreaks = (profV > 0.38F) ? (1.0F - (profV - 0.38F) / 0.62F) * 0.58F : 0.0F;
-        float edgeFade = Mth.clamp((1.0F - Math.abs(spanU)) * 4.5F, 0.0F, 1.0F);
+        float backStreaks = (profV > 0.38F) ? (1.0F - (profV - 0.38F) / 0.62F) * 0.62F : 0.0F;
+        float edgeFade = Mth.clamp((1.0F - Math.abs(spanU)) * 4.8F, 0.0F, 1.0F);
 
-        float alpha = Mth.clamp(Math.max(Math.max(crestFoam, toeFoam), backStreaks) * 0.92F * edgeFade * env, 0.0F, 0.95F);
+        float alpha = Mth.clamp(Math.max(Math.max(crestFoam, toeFoam), backStreaks) * 0.94F * edgeFade * env, 0.0F, 0.96F);
         float lgt = 0.80F + 0.20F * dayLight;
 
-        float texU = spanU * 6.4F;
-        float texV = profV * 5.5F - time * 0.068F;
+        float texU = spanU * 8.0F;
+        float texV = profV * 6.6F - time * 0.044F;
 
         buf.vertex(mat, x, y, z).uv(texU, texV).color(0.92F * lgt, 0.97F * lgt, 1.0F * lgt, alpha).endVertex();
     }
 
-    // =========================================================================
-    // 3. METEORO 3D TEXTURIZADO + RASTRO VOLUMETRICO CHELYABINSK + COGUMELO 3D
-    // =========================================================================
-    private static void renderMeteorAndQueueVolumes(Matrix4f localMat, DisasterEntity d,
-                                                    float ex, float ey, float ez, float time,
-                                                    float sunX, float sunY, float sunZ, float dayLight) {
+    private static void renderMeteorCinema(Matrix4f localMat, DisasterEntity d,
+                                           float ex, float ey, float ez, float time,
+                                           float sunX, float sunY, float sunZ, float dayLight) {
         int seed = d.getId() * 6131;
 
         if (d.getPhase() == 0) {
@@ -681,16 +743,15 @@ public class DisasterMeshRenderer {
             vel = vel.normalize();
             float vx = (float) vel.x, vy = (float) vel.y, vz = (float) vel.z;
 
-            // --- A) ASTEROIDE 3D TEXTURIZADO COM ROCHA REAL + CRATERAS + FRENTE INCANDESCENTE ---
             RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
             RenderSystem.setShaderTexture(0, TEX_METEOR_ROCK);
             RenderSystem.disableBlend();
             RenderSystem.depthMask(true);
             RenderSystem.enableCull();
 
-            float scale = 5.8F;
-            float rotY = time * 0.11F;
-            float rotX = time * 0.075F;
+            float scale = 6.2F;
+            float rotY = time * 0.068F;
+            float rotX = time * 0.046F;
             float cy = Mth.cos(rotY), sy = Mth.sin(rotY);
             float cx = Mth.cos(rotX), sx = Mth.sin(rotX);
 
@@ -714,22 +775,22 @@ public class DisasterMeshRenderer {
                 float nrz = -onx * sy + nrz1 * cy;
 
                 float ramDot = nrx * vx + nry1 * vy + nrz * vz;
-                float frontHeat = Mth.clamp((ramDot - 0.04F) * 1.25F, 0.0F, 1.0F);
+                float frontHeat = Mth.clamp((ramDot - 0.02F) * 1.28F, 0.0F, 1.0F);
                 float fissure = ASTEROID_MESH.crevice[i];
 
                 float sunDot = Mth.clamp(nrx * sunX + nry1 * sunY + nrz * sunZ, 0.0F, 1.0F);
-                float rockL = (0.34F + 0.78F * sunDot) * dayLight + 0.35F * frontHeat;
+                float rockL = (0.30F + 0.80F * sunDot) * dayLight + 0.38F * frontHeat;
 
                 float r = Mth.clamp(rockL, 0.0F, 1.0F);
-                float g = Mth.clamp(rockL * 0.94F, 0.0F, 1.0F);
-                float b = Mth.clamp(rockL * 0.90F, 0.0F, 1.0F);
+                float g = Mth.clamp(rockL * 0.93F, 0.0F, 1.0F);
+                float b = Mth.clamp(rockL * 0.88F, 0.0F, 1.0F);
 
-                float heat = Mth.clamp(frontHeat * 1.20F + fissure * (0.48F + 0.55F * frontHeat), 0.0F, 1.0F);
+                float heat = Mth.clamp(frontHeat * 1.25F + fissure * (0.50F + 0.55F * frontHeat), 0.0F, 1.0F);
                 if (heat > 0.14F) {
                     float h2 = heat * heat;
-                    r = Mth.clamp(r + heat * 1.25F, 0.0F, 1.0F);
-                    g = Mth.clamp(g + h2 * 1.00F, 0.0F, 1.0F);
-                    b = Mth.clamp(b + h2 * heat * 0.85F, 0.0F, 1.0F);
+                    r = Mth.clamp(r + heat * 1.30F, 0.0F, 1.0F);
+                    g = Mth.clamp(g + h2 * 1.02F, 0.0F, 1.0F);
+                    b = Mth.clamp(b + h2 * heat * 0.88F, 0.0F, 1.0F);
                 }
 
                 buf.vertex(localMat, rx, ry1, rz)
@@ -738,268 +799,386 @@ public class DisasterMeshRenderer {
             }
             BufferUploader.drawWithShader(buf.end());
 
-            // --- B) VOLUMES DE PLASMA INCANDESCENTE ENVOLVENDO O NARIZ E CAUDA (ADITIVO!) ---
-            for (int i = 0; i < 65; i++) {
-                float frac = (float) i / 64.0F;
+            RenderSystem.setShader(GameRenderer::getPositionColorShader);
+            RenderSystem.enableBlend();
+            RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+            RenderSystem.depthMask(false);
+            RenderSystem.disableCull();
+            renderMeteorBowShockCone(buf, localMat, time, vx, vy, vz);
+            RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
+            RenderSystem.defaultBlendFunc();
+
+            for (int i = 0; i < 85; i++) {
+                float frac = (float) i / 84.0F;
                 float h1 = hash(seed + i * 29 + 7);
                 float h2 = hash(seed + i * 53 + 13);
-                float backDist = -3.8F + frac * 42.0F;
-                float jitter = (0.8F + frac * 4.5F);
-                float jx = (h1 - 0.5F) * jitter;
-                float jy = (h2 - 0.5F) * jitter;
-                float jz = (hash(seed + i * 71) - 0.5F) * jitter;
+                float backDist = -4.2F + frac * 54.0F;
+                float jitter = (0.8F + frac * 5.4F);
+                float px = ex - vx * backDist + (h1 - 0.5F) * jitter;
+                float py = ey - vy * backDist + (h2 - 0.5F) * jitter;
+                float pz = ez - vz * backDist + (hash(seed + i * 71) - 0.5F) * jitter;
 
-                float px = ex - vx * backDist + jx;
-                float py = ey - vy * backDist + jy;
-                float pz = ez - vz * backDist + jz;
-
-                float size = (8.8F - frac * 2.5F) * (0.82F + h1 * 0.36F);
+                float size = (9.5F - frac * 2.4F) * (0.82F + h1 * 0.38F);
                 float r = 1.0F;
-                float g = Mth.clamp(1.05F - frac * 1.05F, 0.18F, 1.0F);
-                float b = Mth.clamp(0.95F - frac * 2.2F, 0.04F, 0.95F);
-                float a = Mth.clamp((1.0F - frac) * 0.78F, 0.0F, 0.85F);
+                float g = Mth.clamp(1.06F - frac * 1.08F, 0.16F, 1.0F);
+                float b = Mth.clamp(0.96F - frac * 2.30F, 0.03F, 0.96F);
+                float a = Mth.clamp((1.0F - frac) * 0.78F, 0.0F, 0.86F);
 
-                addFirePuff(px, py, pz, size, size, time * 0.25F + i, r, g, b, a, i & 3, (i & 1) != 0);
+                addFirePuff(px, py, pz, size, size, time * 0.18F + i, r, g, b, a, i & 3, (i & 1) != 0);
             }
 
-            // --- C) RASTRO VOLUMETRICO ESPESSO DE FUMACA CRUZANDO O CEU (IGUAL CHELYABINSK!) ---
-            for (int i = 0; i < 95; i++) {
-                float frac = (float) i / 94.0F;
+            for (int i = 0; i < 140; i++) {
+                float frac = (float) i / 139.0F;
                 float h1 = hash(seed + i * 37 + 211);
                 float h2 = hash(seed + i * 61 + 307);
-                float backDist = 6.5F + frac * 98.0F;
-                float spread = 1.6F + frac * 11.5F;
+                float backDist = 6.5F + frac * 136.0F;
+                float spread = 1.8F + frac * 15.0F;
 
                 float px = ex - vx * backDist + (h1 - 0.5F) * spread;
-                float py = ey - vy * backDist + (h2 - 0.5F) * spread + frac * 4.5F;
+                float py = ey - vy * backDist + (h2 - 0.5F) * spread + frac * 6.0F;
                 float pz = ez - vz * backDist + (hash(seed + i * 83) - 0.5F) * spread;
 
-                float size = (4.8F + frac * 12.5F) * (0.80F + h1 * 0.40F);
-                float warmGlow = Mth.clamp(1.0F - frac * 3.2F, 0.0F, 1.0F);
-                float baseLum = (0.58F + 0.28F * (1.0F - frac)) * dayLight;
-                float cr = Mth.clamp(baseLum + warmGlow * 0.48F, 0.0F, 1.0F);
-                float cg = Mth.clamp(baseLum * 0.96F + warmGlow * 0.20F, 0.0F, 1.0F);
-                float cb = Mth.clamp(baseLum * 0.94F + warmGlow * 0.04F, 0.0F, 1.0F);
-                float alpha = Mth.clamp((1.0F - frac * 0.88F) * 0.68F, 0.0F, 0.78F);
+                float size = (5.2F + frac * 16.0F) * (0.80F + h1 * 0.42F);
+                float warmGlow = Mth.clamp(1.0F - frac * 3.4F, 0.0F, 1.0F);
+                float baseLum = (0.56F + 0.30F * (1.0F - frac)) * dayLight;
+                float cr = Mth.clamp(baseLum + warmGlow * 0.50F, 0.0F, 1.0F);
+                float cg = Mth.clamp(baseLum * 0.96F + warmGlow * 0.22F, 0.0F, 1.0F);
+                float cb = Mth.clamp(baseLum * 0.94F + warmGlow * 0.05F, 0.0F, 1.0F);
+                float alpha = Mth.clamp((1.0F - frac * 0.86F) * 0.72F, 0.0F, 0.82F);
 
-                addCloudPuff(px, py, pz, size, size, (h2 - 0.5F) * 1.2F + time * 0.02F,
-                        cr, cg, cb, alpha, i & 3, (i & 2) != 0);
+                addCloudPuff(px, py, pz, size, size, (h2 - 0.5F) * 0.9F + time * 0.012F,
+                        cr, cg, cb, alpha, i & 15, (i & 2) != 0);
             }
         } else {
-            // --- POS-IMPACTO: BOLA DE FOGO VOLUMETRICA + COGUMELO DE FUMACA 3D + ANEL MACH ---
             int since = d.getAge() - d.getImpactTick();
             float t = Math.max(0.0F, since + (time - d.getAge()));
-            if (t > 125.0F) return;
+            if (t > 205.0F) return;
 
-            float p = Mth.clamp(t / 125.0F, 0.0F, 1.0F);
+            float p = Mth.clamp(t / 205.0F, 0.0F, 1.0F);
 
-            // 1. Bola de fogo e nuvem incandescente subindo (aditivo)
-            if (t < 75.0F) {
-                float fp = t / 75.0F;
-                for (int i = 0; i < 64; i++) {
+            if (t < 110.0F) {
+                float fp = t / 110.0F;
+                for (int i = 0; i < 82; i++) {
                     float h1 = hash(seed + i * 23 + 17);
                     float h2 = hash(seed + i * 47 + 43);
                     float ang = h1 * TWO_PI;
-                    float rad = Mth.sqrt(h2) * (6.0F + fp * 22.0F);
-                    float ly = 2.0F + fp * 34.0F + (hash(seed + i * 79) - 0.35F) * (10.0F + fp * 14.0F);
-                    float size = (9.0F + fp * 14.0F) * (0.75F + h1 * 0.5F);
-                    float a = (1.0F - fp) * (1.0F - fp) * 0.72F;
+                    float rad = Mth.sqrt(h2) * (7.0F + fp * 28.0F);
+                    float ly = 2.0F + fp * 48.0F + (hash(seed + i * 79) - 0.35F) * (12.0F + fp * 16.0F);
+                    float size = (10.5F + fp * 16.0F) * (0.75F + h1 * 0.5F);
+                    float a = (1.0F - fp) * (1.0F - fp) * 0.76F;
                     addFirePuff(ex + Mth.cos(ang) * rad, ey + ly, ez + Mth.sin(ang) * rad,
-                            size, size, time * 0.08F + i,
-                            1.0F, Mth.clamp(0.92F - fp * 0.72F, 0.14F, 1.0F),
-                            Mth.clamp(0.75F - fp * 1.4F, 0.02F, 0.75F), a, i & 3, (i & 1) != 0);
+                            size, size, time * 0.05F + i,
+                            1.0F, Mth.clamp(0.94F - fp * 0.76F, 0.14F, 1.0F),
+                            Mth.clamp(0.78F - fp * 1.45F, 0.02F, 0.78F), a, i & 3, (i & 1) != 0);
                 }
             }
 
-            // 2. Cogumelo volumetrico de fumaca + onda de poeira terrestre!
-            float stemHeight = 8.0F + p * 68.0F;
-            for (int i = 0; i < 120; i++) {
+            float stemHeight = 10.0F + p * 92.0F;
+            for (int i = 0; i < 200; i++) {
                 float h1 = hash(seed + i * 31 + 509);
                 float h2 = hash(seed + i * 67 + 613);
-                float ang = h1 * TWO_PI + time * 0.015F;
+                float ang = h1 * TWO_PI + time * 0.008F;
 
                 float lx, ly, lz, size;
-                if (i < 42) {
-                    // Tronco do cogumelo subindo
-                    float f = (float) i / 42.0F;
-                    float r = 4.0F + f * 7.5F + h2 * 4.5F;
+                boolean isCapTop = false;
+                if (i < 65) {
+                    float f = (float) i / 65.0F;
+                    float r = 4.5F + f * 9.5F + h2 * 5.0F;
                     lx = Mth.cos(ang) * r;
                     lz = Mth.sin(ang) * r;
                     ly = 2.0F + f * stemHeight;
-                    size = 8.5F + f * 7.5F;
-                } else if (i < 88) {
-                    // Copa toroidal do cogumelo expandindo no topo!
-                    float r = (6.0F + Mth.sqrt(h2) * (12.0F + p * 26.0F));
+                    size = 10.0F + f * 9.5F;
+                } else if (i < 145) {
+                    float r = 6.0F + Mth.sqrt(h2) * (16.0F + p * 38.0F);
                     lx = Mth.cos(ang) * r;
                     lz = Mth.sin(ang) * r;
-                    ly = stemHeight + (hash(seed + i * 89) - 0.45F) * (12.0F + p * 12.0F);
-                    size = 11.0F + p * 14.0F + h1 * 5.0F;
+                    float capYOff = (hash(seed + i * 89) - 0.42F) * (14.0F + p * 18.0F);
+                    isCapTop = capYOff > 2.0F;
+                    ly = stemHeight + capYOff;
+                    size = 13.5F + p * 18.5F + h1 * 6.5F;
                 } else {
-                    // Anel de choque de poeira correndo pelo chao (Base Surge!)
-                    float r = 10.0F + p * 64.0F + (h2 - 0.5F) * 8.0F;
+                    float r = 12.0F + p * 82.0F + (h2 - 0.5F) * 10.0F;
                     lx = Mth.cos(ang) * r;
                     lz = Mth.sin(ang) * r;
-                    ly = 2.5F + h2 * 8.0F;
-                    size = 8.0F + p * 12.0F;
+                    ly = 2.8F + h2 * 10.0F;
+                    size = 9.5F + p * 14.5F;
                 }
 
-                float ember = Mth.clamp(1.0F - p * 2.1F, 0.0F, 1.0F);
-                float baseL = (0.24F + h2 * 0.14F) * dayLight;
-                float cr = Mth.clamp(baseL + ember * 0.52F, 0.0F, 1.0F);
-                float cg = Mth.clamp(baseL * 0.92F + ember * 0.18F, 0.0F, 1.0F);
-                float cb = Mth.clamp(baseL * 0.86F + ember * 0.04F, 0.0F, 1.0F);
-                float a = (1.0F - p * p) * 0.74F;
+                float ember = Mth.clamp(1.0F - p * 2.2F, 0.0F, 1.0F);
+                float baseL = (isCapTop ? 0.56F : 0.24F + h2 * 0.14F) * dayLight;
+                float cr = Mth.clamp(baseL + ember * 0.56F, 0.0F, 1.0F);
+                float cg = Mth.clamp(baseL * 0.93F + ember * 0.20F, 0.0F, 1.0F);
+                float cb = Mth.clamp(baseL * 0.88F + ember * 0.04F, 0.0F, 1.0F);
+                float a = (1.0F - p * p) * 0.78F;
 
-                addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.15F, size * 0.92F,
-                        (h1 - 0.5F) * 0.8F, cr, cg, cb, a, i & 3, (i & 2) != 0);
+                addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.18F, size * 0.92F,
+                        (h1 - 0.5F) * 0.5F, cr, cg, cb, a, i & 15, (i & 2) != 0);
             }
 
-            // 3. Anel condensado da onda de choque supersonica (Mach ring!)
-            if (t < 42.0F) {
-                float sp = t / 42.0F;
-                float shockR = 8.0F + sp * 88.0F;
-                for (int i = 0; i < 36; i++) {
-                    float a = (float) i / 36.0F * TWO_PI;
-                    float sz = 7.5F + sp * 10.0F;
-                    addCloudPuff(ex + Mth.cos(a) * shockR, ey + 6.0F + sp * 14.0F, ez + Mth.sin(a) * shockR,
-                            sz * 1.3F, sz * 0.75F, 0.0F,
-                            0.95F, 0.92F, 0.88F, (1.0F - sp) * 0.42F, i & 3, false);
+            if (t < 58.0F) {
+                float sp = t / 58.0F;
+                float shockR = 10.0F + sp * 108.0F;
+                for (int i = 0; i < 48; i++) {
+                    float a = (float) i / 48.0F * TWO_PI;
+                    float sz = 8.5F + sp * 13.0F;
+                    addCloudPuff(ex + Mth.cos(a) * shockR, ey + 7.0F + sp * 18.0F, ez + Mth.sin(a) * shockR,
+                            sz * 1.38F, sz * 0.72F, 0.0F,
+                            0.96F, 0.94F, 0.90F, (1.0F - sp) * 0.46F, i & 15, false);
                 }
             }
         }
     }
 
-    // =========================================================================
-    // 4. ERUPCAO VULCANICA PLINIANA — 100% VOLUMETRICA (CINZAS + MAGMA + GUARDA-CHUVA)
-    // =========================================================================
-    private static void queueVolcanoVolumes(DisasterEntity d, float ex, float ey, float ez, float time,
-                                            float sunX, float sunY, float sunZ, float dayLight) {
-        float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 30.0F, 85.0F);
+    private static void renderMeteorBowShockCone(BufferBuilder buf, Matrix4f mat, float time,
+                                                 float fx, float fy, float fz) {
+        float ux = Math.abs(fy) > 0.92F ? 1.0F : 0.0F;
+        float uy = Math.abs(fy) > 0.92F ? 0.0F : 1.0F;
+        float uz = 0.0F;
+        float rx = fy * uz - fz * uy;
+        float ry = fz * ux - fx * uz;
+        float rz = fx * uy - fy * ux;
+        float rLen = Mth.sqrt(rx * rx + ry * ry + rz * rz);
+        rx /= rLen; ry /= rLen; rz /= rLen;
+        float tx = ry * fz - rz * fy;
+        float ty = rz * fx - rx * fz;
+        float tz = rx * fy - ry * fx;
+
+        final int rings = 14;
+        final int segs = 20;
+        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+        for (int i = 0; i < rings; i++) {
+            float t0 = (float) i / rings;
+            float t1 = (float) (i + 1) / rings;
+            float fwd0 = 8.2F - t0 * 32.0F;
+            float fwd1 = 8.2F - t1 * 32.0F;
+            float rad0 = Mth.sqrt(Math.max(0.001F, t0)) * 11.2F;
+            float rad1 = Mth.sqrt(Math.max(0.001F, t1)) * 11.2F;
+            float a0 = (1.0F - t0) * (1.0F - t0) * 0.44F;
+            float a1 = (1.0F - t1) * (1.0F - t1) * 0.44F;
+
+            float g0 = Mth.clamp(1.0F - t0 * 0.9F, 0.25F, 1.0F);
+            float b0 = Mth.clamp(0.92F - t0 * 1.9F, 0.05F, 0.92F);
+            float g1 = Mth.clamp(1.0F - t1 * 0.9F, 0.25F, 1.0F);
+            float b1 = Mth.clamp(0.92F - t1 * 1.9F, 0.05F, 0.92F);
+
+            for (int s = 0; s < segs; s++) {
+                float ang0 = (float) s / segs * TWO_PI;
+                float ang1 = (float) (s + 1) / segs * TWO_PI;
+                emitConeVert(buf, mat, fwd0, rad0, ang0, fx, fy, fz, rx, ry, rz, tx, ty, tz, 1.0F, g0, b0, a0);
+                emitConeVert(buf, mat, fwd1, rad1, ang0, fx, fy, fz, rx, ry, rz, tx, ty, tz, 1.0F, g1, b1, a1);
+                emitConeVert(buf, mat, fwd1, rad1, ang1, fx, fy, fz, rx, ry, rz, tx, ty, tz, 1.0F, g1, b1, a1);
+                emitConeVert(buf, mat, fwd0, rad0, ang1, fx, fy, fz, rx, ry, rz, tx, ty, tz, 1.0F, g0, b0, a0);
+            }
+        }
+        BufferUploader.drawWithShader(buf.end());
+    }
+
+    private static void emitConeVert(BufferBuilder buf, Matrix4f mat, float fwd, float rad, float ang,
+                                     float fx, float fy, float fz, float rx, float ry, float rz,
+                                     float ux, float uy, float uz, float r, float g, float b, float a) {
+        float c = Mth.cos(ang) * rad;
+        float s = Mth.sin(ang) * rad;
+        buf.vertex(mat, fx * fwd + rx * c + ux * s, fy * fwd + ry * c + uy * s, fz * fwd + rz * c + uz * s)
+                .color(r, g, b, a).endVertex();
+    }
+
+    private static void queueVolcanoCinema(DisasterEntity d, float ex, float ey, float ez, float time,
+                                           float sunX, float sunY, float sunZ, float dayLight) {
+        float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 35.0F, 100.0F);
         if (env <= 0.02F) return;
 
         int seed = d.getId() * 7919;
         float flash = d.getFlash();
-        float plumeH = Math.min(118.0F, 22.0F + d.getAge() * 1.15F);
+        float plumeH = Math.min(134.0F, 24.0F + d.getAge() * 1.05F);
 
-        // A) Fogo e magma jorrando na garganta da cratera (aditivo!)
-        for (int i = 0; i < 42; i++) {
-            float h1 = hash(seed + i * 19 + 5);
-            float h2 = hash(seed + i * 37 + 17);
-            float cyc = (h1 + time * 0.048F) % 1.0F;
-            float ang = h2 * TWO_PI + time * 0.08F;
-            float r = (1.0F + cyc * 5.5F) * h2;
-            float ly = 3.0F + cyc * 24.0F;
-            float size = (5.5F + cyc * 6.5F) * (1.0F - cyc * 0.35F);
-            addFirePuff(ex + Mth.cos(ang) * r, ey + ly, ez + Mth.sin(ang) * r,
-                    size, size * 1.15F, time * 0.15F + i,
-                    1.0F, Mth.clamp(0.75F - cyc * 0.55F, 0.15F, 1.0F), 0.06F,
-                    (1.0F - cyc) * 0.72F * env, i & 3, (i & 1) != 0);
+        if (flash > 0.18F) {
+            int bp = d.getAge() / 58;
+            float bx = Mth.sin(seed + bp * 3.1F) * 18.0F;
+            float bz = Mth.cos(seed + bp * 2.7F) * 18.0F;
+            queueForkedBolt(ex + bx, ey + plumeH * 0.85F, ez + bz,
+                    ex - bx * 0.8F, ey + plumeH * 0.35F, ez - bz * 0.8F,
+                    flash, seed + bp * 97);
         }
 
-        // B) Coluna Pliniana gigante de cinzas subindo continuamente (135 pufes)
-        for (int i = 0; i < 135; i++) {
+        for (int i = 0; i < 62; i++) {
+            float h1 = hash(seed + i * 19 + 5);
+            float h2 = hash(seed + i * 37 + 17);
+            float cyc = (h1 + time * 0.036F) % 1.0F;
+            float ang = h2 * TWO_PI + time * 0.05F;
+            float r = (1.2F + cyc * 7.2F) * h2;
+            float ly = 3.5F + cyc * 30.0F;
+            float size = (6.2F + cyc * 8.0F) * (1.0F - cyc * 0.35F);
+            addFirePuff(ex + Mth.cos(ang) * r, ey + ly, ez + Mth.sin(ang) * r,
+                    size, size * 1.15F, time * 0.10F + i,
+                    1.0F, Mth.clamp(0.76F - cyc * 0.56F, 0.15F, 1.0F), 0.05F,
+                    (1.0F - cyc) * 0.76F * env, i & 3, (i & 1) != 0);
+        }
+
+        for (int i = 0; i < 155; i++) {
             float h1 = hash(seed + i * 29 + 107);
             float h2 = hash(seed + i * 53 + 211);
-            float h = (h1 + time * 0.0085F) % 1.0F;
-            float ly = 4.0F + h * plumeH;
-            float colR = 4.5F + h * 15.5F + (float) Math.pow(h, 3.0D) * 14.0F;
-            float ang = h2 * TWO_PI + h * 4.0F - time * 0.025F;
-            float rad = colR * (0.35F + 0.65F * Mth.sqrt(hash(seed + i * 73)));
+            float h = (h1 + time * 0.0055F) % 1.0F;
+            float ly = 4.5F + h * plumeH;
+            float colR = 5.5F + h * 18.0F + (float) Math.pow(h, 3.0D) * 18.0F;
+            float ang = h2 * TWO_PI + h * 3.8F - time * 0.014F;
+            float rad = colR * (0.32F + 0.68F * Mth.sqrt(hash(seed + i * 73)));
 
             float lx = Mth.cos(ang) * rad;
             float lz = Mth.sin(ang) * rad;
-            float size = (8.5F + h * 17.5F) * (0.80F + h2 * 0.40F);
+            float size = (9.5F + h * 20.0F) * (0.80F + h2 * 0.42F);
 
-            float sunSide = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.30F + 0.62F, 0.32F, 1.05F);
-            float magmaGlow = Mth.clamp(1.0F - h * 2.7F, 0.0F, 1.0F);
-            float lGlow = flash * Mth.clamp(h * 1.3F, 0.0F, 1.0F);
+            float sunSide = Mth.clamp((Mth.cos(ang) * sunX + Mth.sin(ang) * sunZ) * 0.32F + 0.62F, 0.30F, 1.08F);
+            float magmaGlow = Mth.clamp(1.0F - h * 2.5F, 0.0F, 1.0F);
+            float lGlow = flash * Mth.clamp(h * 1.35F, 0.0F, 1.0F);
 
-            float baseAsh = (0.16F + h * 0.10F) * sunSide * dayLight;
-            float cr = Mth.clamp(baseAsh + magmaGlow * 0.85F + lGlow * 0.72F, 0.0F, 1.0F);
-            float cg = Mth.clamp(baseAsh * 0.94F + magmaGlow * 0.28F + lGlow * 0.70F, 0.0F, 1.0F);
-            float cb = Mth.clamp(baseAsh * 0.92F + magmaGlow * 0.04F + lGlow * 0.92F, 0.0F, 1.0F);
-            float a = Mth.clamp(0.84F * env, 0.0F, 0.90F);
+            float baseAsh = (0.15F + h * 0.10F) * sunSide * dayLight;
+            float cr = Mth.clamp(baseAsh + magmaGlow * 0.90F + lGlow * 0.74F, 0.0F, 1.0F);
+            float cg = Mth.clamp(baseAsh * 0.94F + magmaGlow * 0.30F + lGlow * 0.72F, 0.0F, 1.0F);
+            float cb = Mth.clamp(baseAsh * 0.92F + magmaGlow * 0.04F + lGlow * 0.94F, 0.0F, 1.0F);
+            float a = Mth.clamp(0.86F * env, 0.0F, 0.92F);
 
-            addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.12F, size * 0.95F,
-                    (h2 - 0.5F) * 0.75F, cr, cg, cb, a, i & 3, (i & 2) != 0);
+            addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.15F, size * 0.96F,
+                    (h2 - 0.5F) * 0.55F, cr, cg, cb, a, i & 15, (i & 2) != 0);
         }
 
-        // C) Nuvem Guarda-Chuva de cinzas na estratosfera (85 pufes)
-        if (plumeH > 62.0F) {
-            float capEnv = Mth.clamp((plumeH - 62.0F) / 45.0F, 0.0F, 1.0F) * env;
-            for (int i = 0; i < 85; i++) {
+        if (plumeH > 64.0F) {
+            float capEnv = Mth.clamp((plumeH - 64.0F) / 48.0F, 0.0F, 1.0F) * env;
+            for (int i = 0; i < 105; i++) {
                 float h1 = hash(seed + i * 43 + 503);
                 float h2 = hash(seed + i * 67 + 601);
                 float rNorm = Mth.sqrt(h1);
-                float rad = 10.0F + rNorm * 68.0F * capEnv;
-                float ang = h2 * TWO_PI + time * 0.004F;
-                float ly = plumeH - 6.0F + (hash(seed + i * 89) - 0.3F) * 18.0F;
-                float size = 18.0F + h1 * 18.0F;
+                float rad = 10.0F + rNorm * 78.0F * capEnv;
+                float ang = h2 * TWO_PI + time * 0.0025F;
+                float ly = plumeH - 7.0F + (hash(seed + i * 89) - 0.3F) * 22.0F;
+                float size = 21.0F + h1 * 21.0F;
                 float lGlow = flash * Mth.clamp(1.0F - rNorm * 1.2F, 0.0F, 1.0F);
-                float ashL = (0.18F + (1.0F - rNorm) * 0.08F) * dayLight;
+                float ashL = (0.17F + (1.0F - rNorm) * 0.09F) * dayLight;
                 addCloudPuff(ex + Mth.cos(ang) * rad, ey + ly, ez + Mth.sin(ang) * rad,
-                        size * 1.30F, size * 0.82F, (h2 - 0.5F) * 0.45F,
-                        Mth.clamp(ashL + lGlow * 0.70F, 0.0F, 1.0F),
-                        Mth.clamp(ashL * 0.94F + lGlow * 0.68F, 0.0F, 1.0F),
-                        Mth.clamp(ashL * 0.94F + lGlow * 0.88F, 0.0F, 1.0F),
-                        (1.05F - rNorm * 0.65F) * 0.76F * capEnv, i & 3, (i & 1) != 0);
+                        size * 1.38F, size * 0.80F, (h2 - 0.5F) * 0.35F,
+                        Mth.clamp(ashL + lGlow * 0.72F, 0.0F, 1.0F),
+                        Mth.clamp(ashL * 0.94F + lGlow * 0.70F, 0.0F, 1.0F),
+                        Mth.clamp(ashL * 0.94F + lGlow * 0.90F, 0.0F, 1.0F),
+                        (1.06F - rNorm * 0.62F) * 0.80F * capEnv, i & 15, (i & 1) != 0);
             }
         }
 
-        // D) Fluxo Piroclastico rasteiro (64 pufes de cinza quente correndo pelo chao!)
-        float surgeR = Math.min(50.0F, 9.0F + d.getAge() * 0.14F);
-        for (int i = 0; i < 64; i++) {
+        float surgeR = Math.min(56.0F, 10.0F + d.getAge() * 0.13F);
+        for (int i = 0; i < 85; i++) {
             float h1 = hash(seed + i * 31 + 911);
             float h2 = hash(seed + i * 71 + 997);
-            float ang = (float) i / 64.0F * TWO_PI + (h1 - 0.5F) * 0.2F;
-            float rad = surgeR * (0.65F + h2 * 0.35F);
-            float size = 7.5F + h1 * 7.0F;
-            float baseL = 0.24F * dayLight;
-            addCloudPuff(ex + Mth.cos(ang) * rad, ey + 2.5F + h2 * 5.0F, ez + Mth.sin(ang) * rad,
-                    size * 1.20F, size * 0.88F, time * 0.08F + i,
-                    Mth.clamp(baseL + 0.12F, 0.0F, 1.0F),
-                    Mth.clamp(baseL + 0.04F, 0.0F, 1.0F),
-                    baseL, 0.66F * env, (i + 1) & 3, (i & 2) != 0);
+            float ang = (float) i / 85.0F * TWO_PI + (h1 - 0.5F) * 0.2F;
+            float rad = surgeR * (0.60F + h2 * 0.40F);
+            float size = 8.2F + h1 * 8.2F;
+            float baseL = 0.22F * dayLight;
+            addCloudPuff(ex + Mth.cos(ang) * rad, ey + 2.5F + h2 * 6.0F, ez + Mth.sin(ang) * rad,
+                    size * 1.26F, size * 0.88F, time * 0.045F + i,
+                    Mth.clamp(baseL + 0.14F, 0.0F, 1.0F),
+                    Mth.clamp(baseL + 0.05F, 0.0F, 1.0F),
+                    baseL, 0.70F * env, (i + 3) & 15, (i & 2) != 0);
         }
     }
 
-    // =========================================================================
-    // 5. TERREMOTO — POEIRA SISMICA VOLUMETRICA SUBINDO DAS FALHAS TECTONICAS
-    // =========================================================================
-    private static void queueEarthquakeVolumes(DisasterEntity d, float ex, float ey, float ez,
-                                               float time, float dayLight) {
+    private static void queueEarthquakeCinema(DisasterEntity d, float ex, float ey, float ez,
+                                              float time, float dayLight) {
         if (d.getPhase() == 0) return;
-        float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 65.0F, 60.0F);
+        float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 65.0F, 65.0F);
         if (env <= 0.02F) return;
 
         int seed = d.getId() * 3571;
-        float maxDist = Math.min(44.0F, (d.getAge() - 55) * 0.34F);
+        float maxDist = Math.min(48.0F, (d.getAge() - 55) * 0.32F);
         if (maxDist < 2.0F) return;
 
-        for (int branch = 0; branch < 3; branch++) {
-            double baseAngle = (d.getId() * 1.13D) + branch * (Math.PI * 2.0D / 3.0D);
-            for (int i = 0; i < 30; i++) {
+        for (int branch = 0; branch < 4; branch++) {
+            double baseAngle = (d.getId() * 1.13D) + branch * (Math.PI * 0.5D);
+            for (int i = 0; i < 40; i++) {
                 float h1 = hash(seed + branch * 131 + i * 23);
                 float h2 = hash(seed + branch * 211 + i * 47);
-                float cyc = (h1 + time * 0.018F) % 1.0F;
-                float dist = ((float) i / 29.0F) * maxDist;
-                double zigzag = Math.sin(dist * 0.28D + branch * 2.1D) * 0.42D;
-                float lx = (float) (Math.cos(baseAngle + zigzag) * dist) + (h2 - 0.5F) * 4.5F;
-                float lz = (float) (Math.sin(baseAngle + zigzag) * dist) + (h1 - 0.5F) * 4.5F;
-                float ly = 1.2F + cyc * 9.5F;
-                float size = 4.5F + cyc * 6.5F;
+                float cyc = (h1 + time * 0.013F) % 1.0F;
+                float dist = ((float) i / 39.0F) * maxDist;
+                double zigzag = Math.sin(dist * 0.26D + branch * 1.9D) * 0.45D;
+                float lx = (float) (Math.cos(baseAngle + zigzag) * dist) + (h2 - 0.5F) * 5.0F;
+                float lz = (float) (Math.sin(baseAngle + zigzag) * dist) + (h1 - 0.5F) * 5.0F;
+                float ly = 1.0F + cyc * 11.5F;
+                float size = 5.0F + cyc * 7.8F;
 
-                float a = Mth.sin(cyc * (float) Math.PI) * 0.48F * env;
-                addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.25F, size * 0.90F,
-                        (h2 - 0.5F) * 0.6F, 0.46F * dayLight, 0.40F * dayLight, 0.32F * dayLight,
-                        a, (i + branch) & 3, (i & 1) != 0);
+                float a = Mth.sin(cyc * (float) Math.PI) * 0.54F * env;
+                addCloudPuff(ex + lx, ey + ly, ez + lz, size * 1.28F, size * 0.90F,
+                        (h2 - 0.5F) * 0.45F, 0.44F * dayLight, 0.38F * dayLight, 0.30F * dayLight,
+                        a, (i + branch * 3) & 15, (i & 1) != 0);
             }
         }
     }
 
-    // =========================================================================
-    // ENGINE DE BILLBOARDS VOLUMETRICOS (DEPTH-SORTED + UV ATLAS 2x2)
-    // =========================================================================
+    private static void queueForkedBolt(float x0, float y0, float z0,
+                                        float x1, float y1, float z1,
+                                        float intensity, int seed) {
+        final int steps = 10;
+        float px = x0, py = y0, pz = z0;
+        for (int i = 1; i <= steps; i++) {
+            float t = (float) i / steps;
+            float jitter = (i < steps) ? 4.8F : 0.0F;
+            float nx = Mth.lerp(t, x0, x1) + (hash(seed + i * 19) - 0.5F) * jitter;
+            float ny = Mth.lerp(t, y0, y1) + (hash(seed + i * 37) - 0.5F) * (jitter * 0.4F);
+            float nz = Mth.lerp(t, z0, z1) + (hash(seed + i * 59) - 0.5F) * jitter;
+            addBoltSeg(px, py, pz, nx, ny, nz, 0.55F, intensity);
+
+            if (i == 3 || i == 6) {
+                float bx = nx, by = ny, bz = nz;
+                float dirX = (hash(seed + i * 83) - 0.5F) * 14.0F;
+                float dirZ = (hash(seed + i * 97) - 0.5F) * 14.0F;
+                for (int b = 1; b <= 4; b++) {
+                    float bt = (float) b / 4.0F;
+                    float nbx = nx + dirX * bt + (hash(seed + i * 131 + b * 17) - 0.5F) * 2.4F;
+                    float nby = ny - bt * 11.0F;
+                    float nbz = nz + dirZ * bt + (hash(seed + i * 157 + b * 23) - 0.5F) * 2.4F;
+                    addBoltSeg(bx, by, bz, nbx, nby, nbz, 0.28F, intensity * 0.78F);
+                    bx = nbx; by = nby; bz = nbz;
+                }
+            }
+            px = nx; py = ny; pz = nz;
+        }
+    }
+
+    private static void addBoltSeg(float x0, float y0, float z0, float x1, float y1, float z1, float width, float alpha) {
+        if (boltCount >= MAX_BOLT_SEGS) return;
+        BoltSeg s = BOLT_POOL[boltCount++];
+        s.x0 = x0; s.y0 = y0; s.z0 = z0;
+        s.x1 = x1; s.y1 = y1; s.z1 = z1;
+        s.width = width; s.alpha = alpha;
+    }
+
+    private static void drawLightningBatch(Matrix4f mat) {
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
+        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+        for (int i = 0; i < boltCount; i++) {
+            BoltSeg s = BOLT_POOL[i];
+            float dx = s.x1 - s.x0, dy = s.y1 - s.y0, dz = s.z1 - s.z0;
+            float mx = (s.x0 + s.x1) * 0.5F, my = (s.y0 + s.y1) * 0.5F, mz = (s.z0 + s.z1) * 0.5F;
+            float sx = dy * mz - dz * my;
+            float sy = dz * mx - dx * mz;
+            float sz = dx * my - dy * mx;
+            float len = Mth.sqrt(sx * sx + sy * sy + sz * sz);
+            if (len < 1e-4F) continue;
+            sx /= len; sy /= len; sz /= len;
+
+            float hw = s.width * 2.6F;
+            float ha = Mth.clamp(s.alpha * 0.45F, 0.0F, 0.65F);
+            buf.vertex(mat, s.x0 - sx * hw, s.y0 - sy * hw, s.z0 - sz * hw).color(0.58F, 0.76F, 1.0F, ha).endVertex();
+            buf.vertex(mat, s.x0 + sx * hw, s.y0 + sy * hw, s.z0 + sz * hw).color(0.58F, 0.76F, 1.0F, ha).endVertex();
+            buf.vertex(mat, s.x1 + sx * hw, s.y1 + sy * hw, s.z1 + sz * hw).color(0.58F, 0.76F, 1.0F, ha).endVertex();
+            buf.vertex(mat, s.x1 - sx * hw, s.y1 - sy * hw, s.z1 - sz * hw).color(0.58F, 0.76F, 1.0F, ha).endVertex();
+
+            float cw = s.width * 0.65F;
+            float ca = Mth.clamp(s.alpha * 0.96F, 0.0F, 1.0F);
+            buf.vertex(mat, s.x0 - sx * cw, s.y0 - sy * cw, s.z0 - sz * cw).color(0.95F, 0.98F, 1.0F, ca).endVertex();
+            buf.vertex(mat, s.x0 + sx * cw, s.y0 + sy * cw, s.z0 + sz * cw).color(0.95F, 0.98F, 1.0F, ca).endVertex();
+            buf.vertex(mat, s.x1 + sx * cw, s.y1 + sy * cw, s.z1 + sz * cw).color(0.95F, 0.98F, 1.0F, ca).endVertex();
+            buf.vertex(mat, s.x1 - sx * cw, s.y1 - sy * cw, s.z1 - sz * cw).color(0.95F, 0.98F, 1.0F, ca).endVertex();
+        }
+        BufferUploader.drawWithShader(buf.end());
+    }
+
     private static void addCloudPuff(float wx, float wy, float wz, float halfW, float halfH, float roll,
                                      float r, float g, float b, float a, int tile, boolean flipX) {
         if (a <= 0.015F || cloudCount >= MAX_CLOUD_PUFFS) return;
@@ -1007,7 +1186,7 @@ public class DisasterMeshRenderer {
         p.wx = wx; p.wy = wy; p.wz = wz;
         p.halfW = halfW; p.halfH = halfH; p.roll = roll;
         p.r = r; p.g = g; p.b = b; p.a = a;
-        p.tile = tile & 3; p.flipX = flipX;
+        p.tile = tile & 15; p.flipX = flipX;
         p.distSq = wx * wx + wy * wy + wz * wz;
     }
 
@@ -1022,12 +1201,15 @@ public class DisasterMeshRenderer {
         p.distSq = wx * wx + wy * wy + wz * wz;
     }
 
-    private static void drawPuffBatch(Matrix4f mat, Puff[] pool, int count,
+    private static void drawPuffBatch(Matrix4f mat, Puff[] pool, int count, int gridSize,
                                       float rightX, float rightY, float rightZ,
                                       float upX, float upY, float upZ) {
         Tesselator tess = Tesselator.getInstance();
         BufferBuilder buf = tess.getBuilder();
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+
+        float cell = 1.0F / gridSize;
+        float pad = cell * 0.016F;
 
         for (int i = 0; i < count; i++) {
             Puff p = pool[i];
@@ -1042,13 +1224,12 @@ public class DisasterMeshRenderer {
             float by = (-rightY * sr + upY * cr) * p.halfH;
             float bz = (-rightZ * sr + upZ * cr) * p.halfH;
 
-            // Atlas 2x2 com pequena margem interna (0.008) para evitar sangramento de borda com blur:true
-            int col = p.tile & 1;
-            int row = (p.tile >> 1) & 1;
-            float u0 = col * 0.5F + 0.008F;
-            float u1 = (col + 1) * 0.5F - 0.008F;
-            float v0 = row * 0.5F + 0.008F;
-            float v1 = (row + 1) * 0.5F - 0.008F;
+            int col = p.tile % gridSize;
+            int row = (p.tile / gridSize) % gridSize;
+            float u0 = col * cell + pad;
+            float u1 = (col + 1) * cell - pad;
+            float v0 = row * cell + pad;
+            float v1 = (row + 1) * cell - pad;
             if (p.flipX) {
                 float tmp = u0; u0 = u1; u1 = tmp;
             }
@@ -1080,9 +1261,11 @@ public class DisasterMeshRenderer {
         float distSq;
     }
 
-    // =========================================================================
-    // MALHA 3D PROCEDURAL DO ASTEROIDE (1.280 TRIANGULOS + CRATERAS + UV TRIPLANAR)
-    // =========================================================================
+    private static class BoltSeg {
+        float x0, y0, z0, x1, y1, z1;
+        float width, alpha;
+    }
+
     private static class AsteroidGeometry {
         final float[] px, py, pz;
         final float[] nx, ny, nz;
@@ -1152,7 +1335,6 @@ public class DisasterMeshRenderer {
                     cx = -cx; cy = -cy; cz = -cz;
                 }
 
-                // UV triplanar por triangulo -> textura basaltica nitida sem costura nos polos!
                 float anx = Math.abs(cx), any = Math.abs(cy), anz = Math.abs(cz);
                 for (int k = 0; k < 3; k++) {
                     int idx = i + k;
@@ -1218,4 +1400,4 @@ public class DisasterMeshRenderer {
             return new float[]{x / l, y / l, z / l};
         }
     }
-                                            }
+                        }
