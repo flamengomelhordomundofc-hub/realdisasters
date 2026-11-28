@@ -56,47 +56,47 @@ public class DisasterClientHandler {
                 double dist = cam.distanceTo(d.position());
                 DisasterType type = d.getDisasterType();
 
-                if (type == DisasterType.TORNADO && dist < 85.0D) {
-                    float f = (float) Math.pow(1.0D - dist / 85.0D, 1.6D);
-                    totalShake += f * 1.45F;
-                    rollShake += f * 1.10F;
-                } else if (type == DisasterType.METEOR && dist < 165.0D) {
-                    if (d.getPhase() == 0 && dist < 95.0D) {
-                        float f = (float) (1.0D - dist / 95.0D);
+                if (type == DisasterType.TORNADO && dist < 80.0D) {
+                    float f = (float) Math.pow(1.0D - dist / 80.0D, 1.6D);
+                    totalShake += f * 1.35F;
+                    rollShake += f * 1.00F;
+                } else if (type == DisasterType.METEOR && dist < 170.0D) {
+                    if (d.getPhase() == 0 && dist < 100.0D) {
+                        float f = (float) (1.0D - dist / 100.0D);
                         totalShake += f * 1.15F;
                     } else if (d.getPhase() == 1) {
                         int since = d.getAge() - d.getImpactTick();
-                        if (since >= 0 && since < 75) {
-                            float decay = (1.0F - since / 75.0F);
-                            float distAtten = (float) Math.max(0.0D, 1.0D - dist / 165.0D);
+                        if (since >= 0 && since < 80) {
+                            float decay = (1.0F - since / 80.0F);
+                            float distAtten = (float) Math.max(0.0D, 1.0D - dist / 170.0D);
                             float blast = decay * decay * distAtten * 5.8F;
                             totalShake += blast;
                             rollShake += blast * 0.85F;
                         }
                     }
-                } else if (type == DisasterType.TSUNAMI && dist < 76.0D) {
-                    float f = (float) Math.pow(1.0D - dist / 76.0D, 1.4D);
-                    totalShake += f * 1.85F;
-                    rollShake += f * 1.35F;
-                } else if (type == DisasterType.EARTHQUAKE && dist < 85.0D) {
-                    float f = (float) (1.0D - dist / 85.0D);
+                } else if (type == DisasterType.TSUNAMI && dist < 80.0D) {
+                    float f = (float) Math.pow(1.0D - dist / 80.0D, 1.4D);
+                    totalShake += f * 1.75F;
+                    rollShake += f * 1.25F;
+                } else if (type == DisasterType.EARTHQUAKE && dist < 88.0D) {
+                    float f = (float) (1.0D - dist / 88.0D);
                     float env = DisasterEntity.computeLifeEnvelope(d.getAge(), d.getMaxAge(), 25.0F, 45.0F);
-                    float sMult = d.getPhase() == 1 ? 3.4F : 0.85F;
+                    float sMult = d.getPhase() == 1 ? 3.5F : 0.85F;
                     totalShake += f * env * sMult;
                     rollShake += f * env * sMult * 0.90F;
-                } else if (type == DisasterType.VOLCANO && dist < 95.0D) {
-                    float f = (float) (1.0D - dist / 95.0D);
-                    float pulse = 0.55F + 0.45F * Mth.sin(time * 0.25F);
-                    totalShake += f * (1.1F * pulse + d.getFlash() * 2.2F);
+                } else if (type == DisasterType.VOLCANO && dist < 100.0D) {
+                    float f = (float) (1.0D - dist / 100.0D);
+                    float pulse = 0.55F + 0.45F * Mth.sin(time * 0.22F);
+                    totalShake += f * (1.05F * pulse + d.getFlash() * 2.2F);
                 }
             }
 
             if (totalShake > 0.01F) {
                 totalShake = Math.min(totalShake, 6.2F);
                 rollShake = Math.min(rollShake, 5.2F);
-                float yawOff = (Mth.sin(time * 2.7F) * 0.65F + Mth.cos(time * 5.3F) * 0.35F) * totalShake;
-                float pitchOff = (Mth.cos(time * 3.1F) * 0.65F + Mth.sin(time * 6.1F) * 0.35F) * totalShake;
-                float rollOff = Mth.sin(time * 2.1F + 1.3F) * rollShake;
+                float yawOff = (Mth.sin(time * 2.6F) * 0.65F + Mth.cos(time * 5.1F) * 0.35F) * totalShake;
+                float pitchOff = (Mth.cos(time * 3.0F) * 0.65F + Mth.sin(time * 5.9F) * 0.35F) * totalShake;
+                float rollOff = Mth.sin(time * 2.0F + 1.3F) * rollShake;
 
                 event.setYaw(event.getYaw() + yawOff);
                 event.setPitch(event.getPitch() + pitchOff);
@@ -119,44 +119,45 @@ public class DisasterClientHandler {
                 double dist = cam.distanceTo(d.position());
                 DisasterType type = d.getDisasterType();
 
-                if (type == DisasterType.TORNADO && dist < 145.0D) {
-                    float w = (float) (1.0D - dist / 145.0D) * 0.72F;
-                    float flash = d.getFlash() * 0.50F;
-                    float tr = Mth.clamp(0.14F + flash * 0.72F, 0.0F, 1.0F);
-                    float tg = Mth.clamp(0.19F + flash * 0.78F, 0.0F, 1.0F);
-                    float tb = Mth.clamp(0.22F + flash * 0.88F, 0.0F, 1.0F);
+                if (type == DisasterType.TORNADO && dist < 170.0D) {
+                    // Ceu azul-acinzentado dramatico de filme (NUNCA preto, para destacar as nuvens!)
+                    float w = (float) (1.0D - dist / 170.0D) * 0.56F;
+                    float flash = d.getFlash() * 0.45F;
+                    float tr = Mth.clamp(0.36F + flash * 0.58F, 0.0F, 1.0F);
+                    float tg = Mth.clamp(0.44F + flash * 0.54F, 0.0F, 1.0F);
+                    float tb = Mth.clamp(0.50F + flash * 0.50F, 0.0F, 1.0F);
                     r = Mth.lerp(w, r, tr);
                     g = Mth.lerp(w, g, tg);
                     b = Mth.lerp(w, b, tb);
-                } else if (type == DisasterType.METEOR && dist < 210.0D) {
-                    float w = (float) (1.0D - dist / 210.0D);
+                } else if (type == DisasterType.METEOR && dist < 220.0D) {
+                    float w = (float) (1.0D - dist / 220.0D);
                     float flash = d.getFlash() * w;
                     if (flash > 0.02F) {
-                        r = Mth.lerp(Math.min(0.92F, flash * 1.1F), r, 1.0F);
-                        g = Mth.lerp(Math.min(0.88F, flash * 1.0F), g, 0.84F);
-                        b = Mth.lerp(Math.min(0.80F, flash * 0.9F), b, 0.56F);
+                        r = Mth.lerp(Math.min(0.90F, flash * 1.1F), r, 1.0F);
+                        g = Mth.lerp(Math.min(0.86F, flash * 1.0F), g, 0.86F);
+                        b = Mth.lerp(Math.min(0.78F, flash * 0.9F), b, 0.60F);
                     } else if (d.getPhase() == 1) {
-                        float haze = w * 0.45F;
-                        r = Mth.lerp(haze, r, 0.44F);
-                        g = Mth.lerp(haze, g, 0.34F);
-                        b = Mth.lerp(haze, b, 0.28F);
+                        float haze = w * 0.36F;
+                        r = Mth.lerp(haze, r, 0.56F);
+                        g = Mth.lerp(haze, g, 0.46F);
+                        b = Mth.lerp(haze, b, 0.38F);
                     }
-                } else if (type == DisasterType.TSUNAMI && dist < 85.0D) {
-                    float w = (float) (1.0D - dist / 85.0D) * 0.55F;
-                    r = Mth.lerp(w, r, 0.34F);
-                    g = Mth.lerp(w, g, 0.48F);
-                    b = Mth.lerp(w, b, 0.54F);
-                } else if (type == DisasterType.EARTHQUAKE && dist < 85.0D) {
-                    float w = (float) (1.0D - dist / 85.0D) * (d.getPhase() == 1 ? 0.56F : 0.22F);
+                } else if (type == DisasterType.TSUNAMI && dist < 95.0D) {
+                    float w = (float) (1.0D - dist / 95.0D) * 0.42F;
                     r = Mth.lerp(w, r, 0.48F);
-                    g = Mth.lerp(w, g, 0.42F);
-                    b = Mth.lerp(w, b, 0.34F);
-                } else if (type == DisasterType.VOLCANO && dist < 140.0D) {
-                    float w = (float) (1.0D - dist / 140.0D) * 0.78F;
+                    g = Mth.lerp(w, g, 0.62F);
+                    b = Mth.lerp(w, b, 0.68F);
+                } else if (type == DisasterType.EARTHQUAKE && dist < 85.0D) {
+                    float w = (float) (1.0D - dist / 85.0D) * (d.getPhase() == 1 ? 0.46F : 0.18F);
+                    r = Mth.lerp(w, r, 0.60F);
+                    g = Mth.lerp(w, g, 0.53F);
+                    b = Mth.lerp(w, b, 0.44F);
+                } else if (type == DisasterType.VOLCANO && dist < 155.0D) {
+                    float w = (float) (1.0D - dist / 155.0D) * 0.58F;
                     float glow = d.getFlash() * 0.35F;
-                    r = Mth.lerp(w, r, Mth.clamp(0.20F + glow, 0.0F, 1.0F));
-                    g = Mth.lerp(w, g, Mth.clamp(0.13F + glow * 0.5F, 0.0F, 1.0F));
-                    b = Mth.lerp(w, b, 0.11F);
+                    r = Mth.lerp(w, r, Mth.clamp(0.32F + glow, 0.0F, 1.0F));
+                    g = Mth.lerp(w, g, Mth.clamp(0.24F + glow * 0.5F, 0.0F, 1.0F));
+                    b = Mth.lerp(w, b, 0.21F);
                 }
             }
 
@@ -178,21 +179,22 @@ public class DisasterClientHandler {
                 double dist = cam.distanceTo(d.position());
                 DisasterType type = d.getDisasterType();
 
-                if (type == DisasterType.TORNADO && dist < 95.0D) {
-                    density = Math.max(density, (float) (1.0D - dist / 95.0D) * 0.46F);
+                if (type == DisasterType.TORNADO && dist < 85.0D) {
+                    // Nevoa bem leve para nunca esconder a supercelula no ceu!
+                    density = Math.max(density, (float) (1.0D - dist / 85.0D) * 0.24F);
                 } else if (type == DisasterType.TSUNAMI && dist < 55.0D) {
-                    density = Math.max(density, (float) (1.0D - dist / 55.0D) * 0.54F);
-                } else if (type == DisasterType.VOLCANO && dist < 105.0D) {
-                    density = Math.max(density, (float) (1.0D - dist / 105.0D) * 0.56F);
+                    density = Math.max(density, (float) (1.0D - dist / 55.0D) * 0.34F);
+                } else if (type == DisasterType.VOLCANO && dist < 100.0D) {
+                    density = Math.max(density, (float) (1.0D - dist / 100.0D) * 0.36F);
                 } else if (type == DisasterType.EARTHQUAKE && d.getPhase() == 1 && dist < 68.0D) {
-                    density = Math.max(density, (float) (1.0D - dist / 68.0D) * 0.42F);
+                    density = Math.max(density, (float) (1.0D - dist / 68.0D) * 0.32F);
                 }
             }
 
-            if (density > 0.04F) {
+            if (density > 0.05F) {
                 float origFar = event.getFarPlaneDistance();
-                float targetFar = Mth.lerp(density, origFar, Math.min(origFar, 56.0F));
-                event.setNearPlaneDistance(Math.min(event.getNearPlaneDistance(), targetFar * 0.14F));
+                float targetFar = Mth.lerp(density, origFar, Math.min(origFar, 92.0F));
+                event.setNearPlaneDistance(Math.min(event.getNearPlaneDistance(), targetFar * 0.16F));
                 event.setFarPlaneDistance(targetFar);
                 event.setCanceled(true);
             }
