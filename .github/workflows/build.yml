@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-numpy python3-pil
 
-      - name: Gerar texturas VFX Fotograficas 4.0 (16 Nuvens Cumulonimbus + Oceano HD)
+      - name: Gerar Shaders GLSL 3D 5.0 + Texturas Volumetricas HD
         run: |
           python3 - << 'EOF'
           import os, json
@@ -39,9 +39,14 @@ jobs:
           os.makedirs("src/main/resources/assets/realdisasters/models/item", exist_ok=True)
           os.makedirs("src/main/resources/assets/realdisasters/textures/item", exist_ok=True)
           os.makedirs("src/main/resources/assets/realdisasters/textures/vfx", exist_ok=True)
+          os.makedirs("src/main/resources/assets/realdisasters/shaders/core", exist_ok=True)
+
+          def write_text(path, content):
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(content.lstrip("\n"))
 
           with open("src/main/resources/pack.mcmeta", "w", encoding="utf-8") as f:
-              json.dump({"pack": {"description": "Desastres Naturais Realistas 4.0", "pack_format": 15}}, f, indent=2)
+              json.dump({"pack": {"description": "Desastres Naturais Realistas 5.0 GPU Shaders", "pack_format": 15}}, f, indent=2)
 
           with open("src/main/resources/assets/realdisasters/lang/pt_br.json", "w", encoding="utf-8") as f:
               json.dump({
@@ -63,6 +68,7 @@ jobs:
                   "textures": {"layer0": "realdisasters:item/disaster_controller"}
               }, f, indent=2)
 
+          # Textura 16x16 do item
           palette = {
               '.': (0, 0, 0, 0), 'O': (28, 30, 38, 255), 'G': (218, 172, 62, 255),
               'Y': (255, 224, 108, 255), 'S': (68, 78, 92, 255), 'L': (112, 126, 145, 255),
@@ -134,146 +140,53 @@ jobs:
                       f1 = np.where(m, d, f1)
               return np.clip(f1, 0.0, 1.4), np.clip(f2, 0.0, 2.0)
 
-          # =====================================================================
-          # ATLAS 1024x1024 V4.0: 16 NUVENS CUMULONIMBUS FOTOGRAFICAS NITIDAS!
-          # Base clara e limpa (0.64..1.00) -> ZERO nuvens pretas, alto relevo 3D!
-          # =====================================================================
-          cloud_atlas = np.zeros((1024, 1024, 4), dtype=np.float32)
+          # 1) TEXTURA DE RUIDO VOLUMETRICO 4-CANAIS 256x256 (alimenta TODOS os 3 Shaders GPU!)
+          # R = Perlin FBM suave | G = Worley Couve-flor Macro | B = Worley Fino | A = Ridged FBM / Rachaduras
+          N = 256
+          rng = np.random.default_rng(7777)
+          ch_r = tile_fbm(N, 4, 5, rng, 0.54)
+          w1, w2 = tile_worley(N, 6, rng)
+          ch_g = np.clip(1.0 - w1 * 1.15, 0.0, 1.0)
+          w3, w4 = tile_worley(N, 13, rng)
+          ch_b = np.clip(1.0 - w3 * 1.15, 0.0, 1.0)
+          fbm_a = tile_fbm(N, 6, 5, rng, 0.56)
+          ch_a = np.clip(1.0 - np.abs(fbm_a * 2.0 - 1.0), 0.0, 1.0)
+          noise_rgba = np.stack([ch_r, ch_g, ch_b, ch_a], axis=-1) * 255.0
+          save_vfx("noise_volume.png", noise_rgba, clamp=False)
+
+          # 2) Atlas de espuma/spray/fumaca/poeira 512x512 (2x2) + Atlas Fogo 512x512 (2x2)
           S = 256
           yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
           u_grid = (xx / (S - 1)) * 2.0 - 1.0
           v_grid = (yy / (S - 1)) * 2.0 - 1.0
           rad_grid = np.sqrt(u_grid * u_grid + v_grid * v_grid)
 
-          for idx in range(16):
-              rng = np.random.default_rng(4000 + idx * 113)
-              u = u_grid
-              v = v_grid * (1.12 if idx % 3 == 0 else 0.96)
-
-              # Domain warping organico para contornos naturais de nuvem cumulonimbus real
-              warp_x = (tile_fbm(S, 3, 4, rng, 0.50) - 0.5) * 0.30
-              warp_y = (tile_fbm(S, 3, 4, rng, 0.50) - 0.5) * 0.28
-              uw = u + warp_x
-              vw = v + warp_y
-
-              # 9 lobulos cumulus sobrepostos (silhueta de nuvem couve-flor fofa, nao borrao!)
-              density = np.zeros((S, S), dtype=np.float32)
-              base_lobes = [
-                  ( 0.00,  0.00, 0.52, 1.00),
-                  (-0.30,  0.10, 0.42, 0.92),
-                  ( 0.30,  0.08, 0.43, 0.92),
-                  (-0.20, -0.22, 0.40, 0.96),
-                  ( 0.20, -0.20, 0.40, 0.95),
-                  ( 0.00, -0.32, 0.37, 0.92),
-                  (-0.38, -0.04, 0.32, 0.84),
-                  ( 0.38, -0.02, 0.32, 0.84),
-                  ( 0.02,  0.24, 0.44, 0.82),
-              ]
-              for lx, ly, lr, lw in base_lobes:
-                  jx = lx + (rng.random() - 0.5) * 0.16
-                  jy = ly + (rng.random() - 0.5) * 0.15
-                  jr = lr * (0.86 + rng.random() * 0.28)
-                  d2 = ((uw - jx) / jr) ** 2 + ((vw - jy) / jr) ** 2
-                  density = np.maximum(density, np.clip(1.0 - d2, 0.0, 1.0) * lw)
-
-              fbm_hi = tile_fbm(S, 5, 6, rng, 0.54)
-              w1, _ = tile_worley(S, 5, rng)
-              w2, _ = tile_worley(S, 10, rng)
-              w3, _ = tile_worley(S, 20, rng)
-              cauliflower = (1.0 - np.clip(w1, 0.0, 1.0)) * 0.52 + (1.0 - np.clip(w2, 0.0, 1.0)) * 0.32 + (1.0 - np.clip(w3, 0.0, 1.0)) * 0.16
-
-              edge_kill = np.clip((0.92 - rad_grid) / 0.30, 0.0, 1.0)
-              edge_kill = edge_kill * edge_kill * (3.0 - 2.0 * edge_kill)
-
-              cloud_h = np.clip((density * 0.88 + cauliflower * 0.38 + fbm_hi * 0.24 - 0.36) * edge_kill * 1.55, 0.0, 1.0)
-              # Bordas nitidas e algodonadas (parecem nuvens reais, nao fumaca borrada!)
-              alpha = np.clip(np.power(cloud_h, 0.58) * 1.25, 0.0, 1.0)
-
-              # Ray-marching suave (8 passos pro sol no topo-esquerdo) mantendo base CLARA e limpa!
-              opt_depth = np.zeros((S, S), dtype=np.float32)
-              for step in range(1, 9):
-                  sy = step * 4
-                  sx = step * 2
-                  sampled = np.roll(np.roll(cloud_h, sy, axis=0), sx, axis=1)
-                  sampled[:sy, :] = 0.0
-                  sampled[:, :sx] = 0.0
-                  opt_depth += sampled * (0.16 / (1.0 + step * 0.14))
-
-              beer = np.exp(-opt_depth * 1.65)
-              crest = np.clip((cloud_h - np.roll(cloud_h, 4, axis=0)) * 2.5 + (cloud_h - np.roll(cloud_h, 3, axis=1)) * 1.2, -0.18, 0.35)
-              top_grad = np.clip(0.98 - (v_grid + 1.0) * 0.14, 0.70, 1.0)
-              # Faixa fotografica equilibrada: 0.64 nas sombras internas ate 1.00 nos topos iluminados!
-              light_val = np.clip((0.64 + 0.36 * beer) * (0.80 + 0.20 * top_grad) + crest * 0.28 + cauliflower * 0.08, 0.60, 1.0)
-
+          cloud_atlas = np.zeros((512, 512, 4), dtype=np.float32)
+          for idx in range(4):
+              rng = np.random.default_rng(8100 + idx * 71)
+              fbm = tile_fbm(S, 4, 5, rng, 0.55)
+              w1, _ = tile_worley(S, 6, rng)
+              billow = 1.0 - np.clip(w1, 0.0, 1.0)
+              edge = np.clip((0.92 - rad_grid) / 0.34, 0.0, 1.0)
+              edge = edge * edge * (3.0 - 2.0 * edge)
+              dens = np.clip(((1.0 - rad_grid * 0.95) * 0.78 + billow * 0.38 + fbm * 0.30 - 0.28) * edge * 1.6, 0.0, 1.0)
+              alpha = np.clip(np.power(dens, 0.65) * 1.18, 0.0, 1.0)
+              top = np.clip(0.96 - (v_grid + 1.0) * 0.14, 0.72, 1.0)
+              shade = np.clip(top * 0.85 + billow * 0.18, 0.68, 1.0)
               tile = np.zeros((S, S, 4), dtype=np.float32)
-              tile[..., 0] = np.clip(light_val * 0.98, 0.0, 1.0) * 255.0
-              tile[..., 1] = np.clip(light_val * 0.99, 0.0, 1.0) * 255.0
-              tile[..., 2] = np.clip(light_val * 1.02 + (1.0 - light_val) * 0.06, 0.0, 1.0) * 255.0
-              tile[..., 3] = alpha * 246.0
-
-              row = (idx // 4) * S
-              col = (idx % 4) * S
-              cloud_atlas[row:row+S, col:col+S] = tile
-
+              tile[..., 0] = shade * 255.0
+              tile[..., 1] = shade * 255.0
+              tile[..., 2] = np.clip(shade * 1.02, 0.0, 1.0) * 255.0
+              tile[..., 3] = alpha * 242.0
+              cloud_atlas[(idx // 2) * S:(idx // 2 + 1) * S, (idx % 2) * S:(idx % 2 + 1) * S] = tile
           save_vfx("cloud_atlas.png", cloud_atlas, clamp=True)
 
-          # Texturas 512x512 HD (Funil perolado realista, Oceano, Espuma, Fogo, Rocha)
-          T = 512
-          yy5, xx5 = np.mgrid[0:T, 0:T]
-
-          # Funil: vapor de condensacao perolado-claro com estrias diagonais macias!
-          rng = np.random.default_rng(2024)
-          n_macro = tile_fbm(T, 4, 6, rng, 0.54)
-          skew_x = (xx5 + (yy5 * 0.72).astype(np.int32)) % T
-          streaks = tile_fbm(T, 8, 6, rng, 0.55)[yy5, skew_x]
-          w_f, _ = tile_worley(T, 10, rng)
-          whisps = 1.0 - np.clip(w_f, 0.0, 1.0)
-          vapor = np.clip(n_macro * 0.44 + streaks * 0.40 + whisps * 0.22, 0.0, 1.0)
-          lum = np.clip(0.74 + vapor * 0.26, 0.0, 1.0)
-          fv = np.zeros((T, T, 4), dtype=np.float32)
-          fv[..., 0] = lum * 246.0
-          fv[..., 1] = lum * 250.0
-          fv[..., 2] = lum * 255.0
-          fv[..., 3] = np.clip(0.45 + np.power(vapor, 0.85) * 0.52, 0.0, 0.95) * 255.0
-          save_vfx("funnel_vapor.png", fv, clamp=False)
-
-          # Tsunami Agua 512x512: oceano real com ondulacoes ricas e veias sutis de espuma
-          rng = np.random.default_rng(3034)
-          swell = tile_fbm(T, 4, 6, rng, 0.55)
-          chop = tile_fbm(T, 10, 5, rng, 0.56)[(yy5 * 2) % T, xx5]
-          w1, w2 = tile_worley(T, 14, rng)
-          caustic = np.power(np.clip(1.0 - w1, 0.0, 1.0), 2.4)
-          foam_veins = np.exp(-((w2 - w1) * 10.0) ** 2) * np.clip(chop * 1.45 - 0.38, 0.0, 1.0)
-          dark_trough = np.clip(swell * 0.55 + chop * 0.45, 0.0, 1.0)
-          tw = np.zeros((T, T, 4), dtype=np.float32)
-          tw[..., 0] = np.clip(12.0 + dark_trough * 26.0 + caustic * 32.0 + foam_veins * 195.0, 0, 255)
-          tw[..., 1] = np.clip(52.0 + dark_trough * 64.0 + caustic * 72.0 + foam_veins * 185.0, 0, 255)
-          tw[..., 2] = np.clip(68.0 + dark_trough * 70.0 + caustic * 78.0 + foam_veins * 178.0, 0, 255)
-          tw[..., 3] = np.clip(238.0 + foam_veins * 17.0, 0, 255)
-          save_vfx("tsunami_water.png", tw, clamp=False)
-
-          # Tsunami Espuma 512x512: renda organica nitida de espuma branca
-          rng = np.random.default_rng(4044)
-          w1, w2 = tile_worley(T, 16, rng)
-          w3, w4 = tile_worley(T, 32, rng)
-          lace1 = np.exp(-((w2 - w1) * 8.0) ** 2)
-          lace2 = np.exp(-((w4 - w3) * 6.5) ** 2) * 0.58
-          streak_f = tile_fbm(T, 8, 5, rng, 0.58)[yy5, (xx5 * 2) % T]
-          foam_mask = np.clip((lace1 + lace2) * 0.64 + np.power(streak_f, 1.45) * 0.82 - 0.22, 0.0, 1.0)
-          tf = np.zeros((T, T, 4), dtype=np.float32)
-          tf[..., 0] = 234.0 + foam_mask * 21.0
-          tf[..., 1] = 247.0 + foam_mask * 8.0
-          tf[..., 2] = 252.0 + foam_mask * 3.0
-          tf[..., 3] = np.power(foam_mask, 0.68) * 250.0
-          save_vfx("tsunami_foam.png", tf, clamp=False)
-
-          # Atlas Fogo / Plasma (512x512)
           fire_atlas = np.zeros((512, 512, 4), dtype=np.float32)
           for idx in range(4):
-              rng = np.random.default_rng(5054 + idx * 41)
-              fbm = tile_fbm(S, 5, 6, rng, 0.58)
+              rng = np.random.default_rng(9100 + idx * 53)
+              fbm = tile_fbm(S, 5, 5, rng, 0.58)
               ridged = 1.0 - np.abs(fbm * 2.0 - 1.0)
-              core = np.clip(1.0 - rad_grid * 1.10, 0.0, 1.0)
+              core = np.clip(1.0 - rad_grid * 1.08, 0.0, 1.0)
               edge = np.clip((0.94 - rad_grid) / 0.34, 0.0, 1.0)
               heat = np.clip((core * 1.08 + ridged * 0.45 - 0.24) * edge * 1.48, 0.0, 1.0)
               tile = np.zeros((S, S, 4), dtype=np.float32)
@@ -281,33 +194,651 @@ jobs:
               tile[..., 1] = np.clip(np.power(heat, 1.50) * 1.55, 0.0, 1.0) * 255.0
               tile[..., 2] = np.clip(np.power(heat, 3.10) * 1.40, 0.0, 1.0) * 255.0
               tile[..., 3] = np.clip(np.power(heat, 0.82) * 248.0, 0.0, 255.0)
-              row = (idx // 2) * S
-              col = (idx % 2) * S
-              fire_atlas[row:row+S, col:col+S] = tile
+              fire_atlas[(idx // 2) * S:(idx // 2 + 1) * S, (idx % 2) * S:(idx % 2 + 1) * S] = tile
           save_vfx("fire_atlas.png", fire_atlas, clamp=True)
 
-          # Rocha de Meteorito 512x512
-          rng = np.random.default_rng(6064)
-          rock = tile_fbm(T, 6, 6, rng, 0.58)
-          w1, w2 = tile_worley(T, 12, rng)
-          pit = np.clip(w1 * 1.30, 0.0, 1.0)
-          cracks = np.exp(-((w2 - w1) * 20.0) ** 2)
-          tone = np.clip(0.24 + rock * 0.46 + pit * 0.24 - cracks * 0.24, 0.10, 0.96)
-          mr = np.zeros((T, T, 4), dtype=np.float32)
-          mr[..., 0] = tone * 155.0
-          mr[..., 1] = tone * 138.0
-          mr[..., 2] = tone * 130.0
-          mr[..., 3] = 255.0
-          save_vfx("meteor_rock.png", mr, clamp=False)
+          # =====================================================================
+          # SHADER 1: VOLUMETRIC 3D RAYMARCHED SUPERCELL + TORNADO + VOLCANO + MUSHROOM
+          # =====================================================================
+          SH = "src/main/resources/assets/realdisasters/shaders/core"
 
-          print("TEXTURAS FOTOGRAFICAS 4.0 GERADAS COM SUCESSO!")
-          EOF
+          with open(f"{SH}/volumetric_storm.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "blend": {"func": "add", "srcrgb": "srcalpha", "dstrgb": "1-srcalpha"},
+                  "vertex": "realdisasters:volumetric_storm",
+                  "fragment": "realdisasters:volumetric_storm",
+                  "attributes": ["Position"],
+                  "samplers": [{"name": "Sampler0"}],
+                  "uniforms": [
+                      {"name": "ModelViewMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "ProjMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "uEntityMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "uCamLocal", "type": "float", "count": 3, "values": [0.0, 0.0, 0.0]},
+                      {"name": "uBoxMin", "type": "float", "count": 3, "values": [-100.0, 0.0, -100.0]},
+                      {"name": "uBoxMax", "type": "float", "count": 3, "values": [100.0, 120.0, 100.0]},
+                      {"name": "uSunDir", "type": "float", "count": 3, "values": [0.4, 0.85, 0.3]},
+                      {"name": "uBoltPos", "type": "float", "count": 3, "values": [0.0, 68.0, 0.0]},
+                      {"name": "uParams", "type": "float", "count": 4, "values": [0.0, 0.0, 1.0, 0.0]},
+                      {"name": "uParams2", "type": "float", "count": 4, "values": [1.0, 1.0, 0.0, 1.0]}
+                  ]
+              }, f, indent=2)
 
-      - name: Compilar Mod Forge 1.20.1
-        run: gradle build --no-daemon --stacktrace
+          write_text(f"{SH}/volumetric_storm.vsh", """
+          #version 150
 
-      - name: Disponibilizar arquivo .jar pronto para download
-        uses: actions/upload-artifact@v4
-        with:
-          name: RealDisasters-1.20.1-Forge
-          path: build/libs/*.jar
+          in vec3 Position;
+
+          uniform mat4 ModelViewMat;
+          uniform mat4 ProjMat;
+          uniform mat4 uEntityMat;
+
+          out vec3 vLocalPos;
+
+          void main() {
+              vLocalPos = Position;
+              gl_Position = ProjMat * ModelViewMat * uEntityMat * vec4(Position, 1.0);
+          }
+          """)
+
+          write_text(f"{SH}/volumetric_storm.fsh", """
+          #version 150
+
+          uniform sampler2D Sampler0;
+          uniform vec3 uCamLocal;
+          uniform vec3 uBoxMin;
+          uniform vec3 uBoxMax;
+          uniform vec3 uSunDir;
+          uniform vec3 uBoltPos;
+          uniform vec4 uParams;   // x=time, y=mode (0=supercell, 1=funnel, 2=volcano, 3=mushroom), z=lifeEnv, w=flash
+          uniform vec4 uParams2;  // x=dayLight, y=reachOrProg, z=dirX, w=dirZ
+
+          in vec3 vLocalPos;
+          out vec4 fragColor;
+
+          // Ruido 3D continuo de altissima velocidade (2 amostras 2D interpoladas!)
+          vec4 sample3D(vec3 p) {
+              vec3 q = p * 0.0115;
+              float zf = q.z * 56.0;
+              float iz = floor(zf);
+              float fz = zf - iz;
+              vec2 uv0 = q.xy + vec2(iz * 0.1731, iz * 0.2917);
+              vec2 uv1 = q.xy + vec2((iz + 1.0) * 0.1731, (iz + 1.0) * 0.2917);
+              return mix(texture(Sampler0, uv0), texture(Sampler0, uv1), fz);
+          }
+
+          float hgPhase(float cosTheta, float g) {
+              float g2 = g * g;
+              float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.05);
+              return (1.0 - g2) / (4.0 * 3.14159 * pow(denom, 1.5));
+          }
+
+          vec2 rot2(vec2 v, float a) {
+              float c = cos(a);
+              float s = sin(a);
+              return vec2(v.x * c - v.y * s, v.x * s + v.y * c);
+          }
+
+          vec2 funnelSpine(float h, float t) {
+              float s = sin(h * 3.14159);
+              float x = sin(h * 2.8 - t * 0.014) * 5.2 * s + cos(h * 4.6 + t * 0.011) * 1.4 * h;
+              float z = cos(h * 2.6 - t * 0.012) * 5.2 * s + sin(h * 4.2 - t * 0.010) * 1.4 * h;
+              return vec2(x, z);
+          }
+
+          float funnelProfile(float h) {
+              float base = 4.0 + 9.6 * pow(max(h, 0.0001), 1.35);
+              float flare = pow(max((h - 0.50) / 0.50, 0.0001), 2.1) * 21.0;
+              return base + flare;
+          }
+
+          // =================================================================
+          // MODO 0: SUPERCELULA REALISTA 3D (BIGORNA + MOTHERSHIP + WALL CLOUD + MAMMATUS)
+          // =================================================================
+          float densitySupercell(vec3 p, float t, float env) {
+              float r = length(p.xz);
+              float scale = 0.55 + 0.45 * env;
+              float maxR = 136.0 * scale;
+              if (r > maxR || p.y < 43.0 || p.y > 136.0) return 0.0;
+
+              // Rotacao diferencial lenta e majestosa do mesociclone + espiral logaritmica real!
+              float swirl = t * (0.0014 + 0.0046 * exp(-r * 0.024)) - r * 0.015;
+              vec2 rxz = rot2(p.xz, swirl);
+              vec3 sp = vec3(rxz.x, p.y, rxz.y);
+
+              // Forma macro 3D da supercelula:
+              // 1) Bigorna cumulonimbus alta + Overshooting Dome
+              float rNorm = r / maxR;
+              float anvilBottom = 64.0 + rNorm * rNorm * 14.0;
+              float anvilTop = 104.0 + (1.0 - rNorm * rNorm) * 27.0;
+              float anvilH = smoothstep(anvilBottom - 7.0, anvilBottom + 9.0, p.y)
+                           * smoothstep(anvilTop + 8.0, anvilTop - 16.0, p.y);
+              float anvilShape = anvilH * smoothstep(1.0, 0.52, rNorm);
+
+              // 2) Prateleira estratificada "Mothership" (degraus esculpidos em espiral!)
+              float shelfR = smoothstep(108.0 * scale, 52.0 * scale, r) * smoothstep(12.0, 32.0, r);
+              float shelfH = smoothstep(55.0, 62.0, p.y) * smoothstep(82.0, 71.0, p.y);
+              float terrace = 0.72 + 0.28 * sin(p.y * 0.44 - r * 0.095 + swirl * 1.5);
+              float shelfShape = shelfR * shelfH * terrace * 1.05;
+
+              // 3) Wall Cloud rebaixada girando sobre o tornado
+              float wallR = smoothstep(46.0 * scale, 14.0 * scale, r);
+              float wallH = smoothstep(45.0, 54.0, p.y) * smoothstep(70.0, 58.0, p.y);
+              float wallShape = wallR * wallH * 1.15;
+
+              // 4) Faixa alimentadora lateral ("Beaver's Tail") entrando na wall cloud
+              vec2 dir = normalize(uParams2.zw + vec2(0.0001));
+              vec2 rgt = vec2(-dir.y, dir.x);
+              float alongTail = dot(p.xz, rgt);
+              float acrossTail = dot(p.xz, dir) - sin(clamp(alongTail * 0.028, 0.0, 3.14)) * 14.0;
+              float tailMask = smoothstep(18.0, 34.0, alongTail) * smoothstep(106.0 * scale, 72.0 * scale, alongTail)
+                             * smoothstep(22.0, 5.0, abs(acrossTail))
+                             * smoothstep(46.0, 52.0, p.y) * smoothstep(66.0, 57.0, p.y);
+
+              float baseMask = max(max(anvilShape, shelfShape), max(wallShape, tailMask * 0.92));
+              if (baseMask <= 0.01) return 0.0;
+
+              // Erosao 3D couve-flor em 2 escalas (Perlin + Worley real!)
+              vec4 nMacro = sample3D(sp * 0.95 + vec3(t * 0.05, 0.0, -t * 0.04));
+              vec4 nDetail = sample3D(sp * 2.35 + vec3(-t * 0.08, t * 0.04, t * 0.06));
+
+              float cloudNoise = nMacro.r * 0.44 + nMacro.g * 0.36 + nDetail.b * 0.20;
+              // Mammatus suaves na barriga externa da bigorna
+              float mammatus = smoothstep(76.0, 62.0, p.y) * smoothstep(38.0, 82.0, r) * nMacro.g * 0.24;
+
+              float d = (baseMask + mammatus) - (0.34 + (1.0 - cloudNoise) * 0.56);
+              return clamp(d * 2.25 * env, 0.0, 1.0);
+          }
+
+          // =================================================================
+          // MODO 1: FUNIL DO TORNADO 3D + SUB-VORTICES + NUVEM DE POEIRA NO CHAO
+          // =================================================================
+          float densityFunnel(vec3 p, float t, float env, float reach, out float outDustMix) {
+              outDustMix = 0.0;
+              float bottomY = (1.0 - reach) * 56.0;
+              if (p.y < max(-1.0, bottomY - 2.0) || p.y > 64.0) return 0.0;
+
+              float h = clamp((p.y - bottomY) / max(63.0 - bottomY, 4.0), 0.0, 1.0);
+              vec2 center = funnelSpine(h, t);
+              vec2 rel = p.xz - center;
+              float r = length(rel);
+              float profR = funnelProfile(h);
+
+              // Coordenadas helicoidais subindo e girando DEVAGAR e PESADO (realismo puro!)
+              float spinA = -t * (0.038 - h * 0.016) + h * 4.5;
+              vec2 sRel = rot2(rel, spinA);
+              vec3 vp = vec3(sRel.x * 1.4, p.y * 1.2 - t * 0.26, sRel.y * 1.4);
+
+              vec4 n1 = sample3D(vp * 1.55);
+              vec4 n2 = sample3D(vp * 3.4);
+              float turb = n1.r * 0.45 + n1.g * 0.35 + n2.b * 0.20;
+
+              // Parede espessa de condensacao com olho interno levemente oco!
+              float outerEdge = smoothstep(profR * 1.42, profR * 0.72, r);
+              float innerHollow = smoothstep(profR * 0.14, profR * 0.46, r);
+              float funnelMask = outerEdge * (0.48 + 0.52 * innerHollow);
+
+              // 2 sub-vortices satelite sutis orbitando a metade baixa
+              float svMask = 0.0;
+              if (h < 0.58) {
+                  float svA = -t * 0.032 + h * 3.2;
+                  float svOrbit = profR * 1.28;
+                  vec2 sv1 = center + vec2(cos(svA), sin(svA)) * svOrbit;
+                  vec2 sv2 = center - vec2(cos(svA), sin(svA)) * svOrbit;
+                  float dsv = min(length(p.xz - sv1), length(p.xz - sv2));
+                  svMask = smoothstep(4.2, 0.8, dsv) * smoothstep(0.58, 0.22, h) * 0.72;
+              }
+
+              // Colar denso e turbulento de poeira e detritos fervilhando no solo!
+              float dustMask = 0.0;
+              if (reach > 0.55 && p.y < 20.0) {
+                  float dustEnv = clamp((reach - 0.55) / 0.45, 0.0, 1.0);
+                  float dRad = 13.0 + smoothstep(0.0, 14.0, p.y) * 14.0;
+                  float dr = length(p.xz - funnelSpine(0.02, t));
+                  float dh = smoothstep(-0.5, 2.0, p.y) * smoothstep(20.0, 4.5, p.y);
+                  vec2 dRot = rot2(p.xz - center, -t * 0.048);
+                  vec4 dn = sample3D(vec3(dRot.x * 1.6, p.y * 1.5 - t * 0.18, dRot.y * 1.6));
+                  dustMask = smoothstep(dRad * 1.25, dRad * 0.38, dr) * dh * dustEnv * (0.55 + 0.65 * dn.g);
+              }
+
+              float combined = max(funnelMask * (0.48 + 0.72 * turb), svMask * (0.45 + 0.65 * turb));
+              float total = max(combined, dustMask);
+              if (total <= 0.16) return 0.0;
+
+              float topBlend = smoothstep(64.0, 56.0, p.y);
+              float botBlend = smoothstep(bottomY - 1.5, bottomY + 3.5, p.y);
+              outDustMix = clamp(dustMask / max(total, 0.001), 0.0, 1.0);
+              return clamp((total - 0.22) * 2.15 * topBlend * botBlend * env, 0.0, 1.0);
+          }
+
+          // =================================================================
+          // MODO 2: VULCAO — COLUNA PLINIANA COUVE-FLOR + GUARDA-CHUVA + FLUXO PIROCLASTICO
+          // =================================================================
+          float densityVolcano(vec3 p, float t, float env, float plumeH, out float outHeat) {
+              outHeat = 0.0;
+              if (p.y < 0.0 || p.y > plumeH + 22.0) return 0.0;
+
+              float r = length(p.xz);
+              float h = clamp(p.y / max(plumeH, 20.0), 0.0, 1.2);
+              vec3 vp = vec3(p.x, p.y - t * 0.42, p.z);
+              vec4 n1 = sample3D(vp * 1.15);
+              vec4 n2 = sample3D(vp * 2.65);
+              float cauli = n1.r * 0.42 + n1.g * 0.40 + n2.b * 0.18;
+
+              // Coluna central subindo e expandindo
+              float colR = 6.5 + h * 19.0 + pow(max(h, 0.0001), 2.8) * 22.0;
+              float colMask = smoothstep(colR * 1.28, colR * 0.55, r) * smoothstep(0.0, 4.0, p.y) * smoothstep(plumeH + 14.0, plumeH - 10.0, p.y);
+
+              // Nuvem guarda-chuva estratosferica no topo!
+              float capMask = 0.0;
+              if (plumeH > 58.0) {
+                  float capEnv = clamp((plumeH - 58.0) / 42.0, 0.0, 1.0);
+                  float capR = 84.0 * capEnv;
+                  capMask = smoothstep(capR, capR * 0.35, r)
+                          * smoothstep(plumeH - 22.0, plumeH - 4.0, p.y)
+                          * smoothstep(plumeH + 20.0, plumeH + 2.0, p.y) * capEnv;
+              }
+
+              // Fluxo piroclastico rasteiro
+              float surgeR = min(56.0, 10.0 + t * 0.13);
+              float surgeMask = smoothstep(surgeR * 1.15, surgeR * 0.45, r) * smoothstep(14.0, 2.5, p.y) * smoothstep(-0.5, 1.8, p.y) * 0.9;
+
+              float base = max(max(colMask, capMask), surgeMask);
+              if (base <= 0.02) return 0.0;
+              float d = base - (0.30 + (1.0 - cauli) * 0.52);
+              outHeat = clamp((1.0 - h * 2.6) * smoothstep(16.0, 3.0, r), 0.0, 1.0);
+              return clamp(d * 2.4 * env, 0.0, 1.0);
+          }
+
+          // =================================================================
+          // MODO 3: METEORO — COGUMELO 3D VOLUMETRICO + BOLA DE FOGO + ANEL WILSON
+          // =================================================================
+          float densityMushroom(vec3 p, float tSince, out float outFire, out float outWilson) {
+              outFire = 0.0;
+              outWilson = 0.0;
+              float prog = clamp(tSince / 205.0, 0.0, 1.0);
+              float fade = 1.0 - prog * prog;
+              if (fade <= 0.01) return 0.0;
+
+              float r = length(p.xz);
+              float stemH = 12.0 + prog * 82.0;
+
+              vec3 mp = vec3(p.x, p.y - tSince * 0.32, p.z);
+              vec4 n1 = sample3D(mp * 1.25);
+              vec4 n2 = sample3D(mp * 2.8);
+              float cauli = n1.r * 0.44 + n1.g * 0.38 + n2.b * 0.18;
+
+              // Tronco do cogumelo
+              float stemR = 7.5 + (p.y / max(stemH, 10.0)) * 7.0;
+              float stem = smoothstep(stemR * 1.35, stemR * 0.55, r) * smoothstep(0.0, 4.0, p.y) * smoothstep(stemH + 10.0, stemH - 6.0, p.y);
+
+              // Copa toroidal expandindo no topo!
+              float capR = 16.0 + prog * 44.0;
+              float capH = 14.0 + prog * 18.0;
+              vec2 capRel = vec2(r / max(capR, 8.0), (p.y - stemH) / max(capH, 6.0));
+              float cap = smoothstep(1.12, 0.42, length(capRel));
+
+              // Onda de choque de poeira correndo no chao (Base Surge)
+              float ringR = 12.0 + prog * 78.0;
+              float surge = smoothstep(14.0, 2.5, abs(r - ringR)) * smoothstep(13.0, 2.0, p.y) * smoothstep(-0.5, 1.5, p.y) * 0.85;
+
+              // Anel de Condensacao de Wilson (branco puro supersonico!)
+              float wilson = 0.0;
+              if (tSince < 60.0) {
+                  float sp = tSince / 60.0;
+                  float wR = 12.0 + sp * 94.0;
+                  float wY = 10.0 + sp * 20.0;
+                  float dRing = length(vec2(r - wR, (p.y - wY) * 1.4));
+                  wilson = smoothstep(10.0, 2.0, dRing) * (1.0 - sp) * 0.92;
+              }
+
+              float cloudBase = max(max(stem, cap), surge);
+              float dCloud = clamp((cloudBase - (0.28 + (1.0 - cauli) * 0.52)) * 2.35 * fade, 0.0, 1.0);
+              float d = max(dCloud, wilson * (0.65 + 0.35 * cauli));
+              if (d <= 0.01) return 0.0;
+
+              outWilson = clamp(wilson / max(d, 0.01), 0.0, 1.0);
+              float fireProg = clamp(1.0 - tSince / 115.0, 0.0, 1.0);
+              float fireBall = smoothstep(12.0 + prog * 34.0, 4.0, length(p - vec3(0.0, stemH * 0.72, 0.0)));
+              outFire = clamp(fireBall * fireProg * fireProg * 1.4, 0.0, 1.0);
+              return d;
+          }
+
+          float evalDensity(vec3 p, int mode, float t, float env, float p2y, out float aux1, out float aux2) {
+              aux1 = 0.0;
+              aux2 = 0.0;
+              if (mode == 0) return densitySupercell(p, t, env);
+              if (mode == 1) return densityFunnel(p, t, env, p2y, aux1);
+              if (mode == 2) return densityVolcano(p, t, env, p2y, aux1);
+              return densityMushroom(p, p2y, aux1, aux2);
+          }
+
+          void main() {
+              vec3 ro = uCamLocal;
+              vec3 rd = normalize(vLocalPos - uCamLocal);
+
+              // Intersecao exata raio-caixa (sem divisao por zero!)
+              vec3 safeRd = vec3(
+                  abs(rd.x) < 0.00001 ? 0.00001 : rd.x,
+                  abs(rd.y) < 0.00001 ? 0.00001 : rd.y,
+                  abs(rd.z) < 0.00001 ? 0.00001 : rd.z
+              );
+              vec3 t0 = (uBoxMin - ro) / safeRd;
+              vec3 t1 = (uBoxMax - ro) / safeRd;
+              vec3 tMin = min(t0, t1);
+              vec3 tMax = max(t0, t1);
+              float tNear = max(max(tMin.x, tMin.y), tMin.z);
+              float tFar  = min(min(tMax.x, tMax.y), tMax.z);
+              if (tFar <= max(tNear, 0.0)) discard;
+
+              float tStart = max(tNear, 0.0);
+              float tEnd = tFar;
+              float rayLen = tEnd - tStart;
+              if (rayLen <= 0.1) discard;
+
+              float time = uParams.x;
+              int mode = int(uParams.y + 0.5);
+              float env = uParams.z;
+              float flash = uParams.w;
+              float dayLight = uParams2.x;
+              float p2y = uParams2.y;
+              vec3 sunDir = normalize(uSunDir);
+
+              // Dithering azul (Interleaved Gradient Noise) -> ZERO faixas de raymarching!
+              float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+              const int STEPS = 32;
+              float ds = rayLen / float(STEPS);
+              float tCur = tStart + jitter * ds;
+
+              float cosTheta = dot(rd, sunDir);
+              float miePhase = mix(hgPhase(cosTheta, 0.62), hgPhase(cosTheta, -0.20), 0.35);
+              float silverBoost = clamp(miePhase * 2.2, 0.0, 1.35);
+
+              vec3 accumLight = vec3(0.0);
+              float transmittance = 1.0;
+
+              float sigmaExt = (mode == 0) ? 0.078 : ((mode == 1) ? 0.165 : ((mode == 2) ? 0.115 : 0.105));
+
+              for (int i = 0; i < STEPS; i++) {
+                  vec3 p = ro + rd * tCur;
+                  float aux1 = 0.0;
+                  float aux2 = 0.0;
+                  float d = evalDensity(p, mode, time, env, p2y, aux1, aux2);
+
+                  if (d > 0.008) {
+                      // 4 passos de auto-sombreamento fisico Beer-Lambert em direcao ao Sol real!
+                      float sunDepth = 0.0;
+                      float lStep = (mode == 1) ? 3.8 : 7.5;
+                      for (int l = 1; l <= 4; l++) {
+                          float la1, la2;
+                          vec3 lp = p + sunDir * (lStep * float(l) * float(l) * 0.45);
+                          sunDepth += evalDensity(lp, mode, time, env, p2y, la1, la2) * lStep * 0.42;
+                      }
+
+                      // Dual-octave multi-scattering (topos luminosos + sombras azuladas ricas, NUNCA preto!)
+                      float beer1 = exp(-sunDepth * 0.88);
+                      float beer2 = exp(-sunDepth * 0.22) * 0.62;
+                      float directSun = max(beer1, beer2);
+                      float powder = 1.0 - 0.30 * exp(-d * 3.8);
+
+                      vec3 sampleCol;
+                      if (mode == 0) {
+                          // SUPERCELULA FOTOGRAFICA: topo branco-creme radiante, corpo cinza-aco, base azul-tempestade!
+                          float hNorm = clamp((p.y - 48.0) / 76.0, 0.0, 1.0);
+                          vec3 sunColor = vec3(1.00, 0.98, 0.94) * (0.95 + silverBoost * 0.55);
+                          vec3 skyAmb = mix(vec3(0.32, 0.41, 0.49), vec3(0.76, 0.83, 0.91), hNorm);
+                          float lightAmt = clamp(directSun * powder * (0.45 + 0.68 * hNorm), 0.12, 1.25);
+                          sampleCol = mix(skyAmb, sunColor, lightAmt) * dayLight;
+
+                          // Relampago 3D iluminando o interior das nuvens!
+                          float bDist = length(p - uBoltPos);
+                          float lGlow = flash * exp(-bDist * 0.022);
+                          sampleCol += vec3(0.72, 0.86, 1.00) * lGlow * 1.45;
+                      } else if (mode == 1) {
+                          // FUNIL DE CONDENSACAO PEROLADO + POEIRA MARROM-OCRE NA BASE!
+                          vec3 vaporLit = vec3(0.95, 0.97, 1.00) * (0.90 + silverBoost * 0.35);
+                          vec3 vaporShad = vec3(0.42, 0.48, 0.55);
+                          vec3 vaporCol = mix(vaporShad, vaporLit, clamp(directSun * 0.88 + 0.14, 0.0, 1.0)) * dayLight;
+
+                          vec3 dustLit = vec3(0.66, 0.57, 0.47);
+                          vec3 dustShad = vec3(0.28, 0.24, 0.20);
+                          vec3 dustCol = mix(dustShad, dustLit, clamp(directSun * 0.85 + 0.12, 0.0, 1.0)) * dayLight;
+
+                          sampleCol = mix(vaporCol, dustCol, aux1);
+                          float bDist = length(p - uBoltPos);
+                          sampleCol += vec3(0.70, 0.84, 1.00) * flash * exp(-bDist * 0.026) * 1.1;
+                      } else if (mode == 2) {
+                          // VULCAO PLINIANO: alto contraste cinza-quente no Sol + brilho incandescente de magma embaixo!
+                          vec3 ashLit = vec3(0.68, 0.64, 0.61) * (0.90 + silverBoost * 0.35);
+                          vec3 ashShad = vec3(0.22, 0.20, 0.20);
+                          sampleCol = mix(ashShad, ashLit, clamp(directSun * powder, 0.0, 1.0)) * dayLight;
+                          sampleCol += vec3(1.00, 0.34, 0.05) * aux1 * 1.65;
+                          float bDist = length(p - uBoltPos);
+                          sampleCol += vec3(0.78, 0.72, 1.00) * flash * exp(-bDist * 0.024) * 1.35;
+                      } else {
+                          // METEORO COGUMELO 3D + BOLA DE FOGO + ANEL BRANCO DE WILSON!
+                          vec3 smokeLit = vec3(0.88, 0.84, 0.78);
+                          vec3 smokeShad = vec3(0.28, 0.25, 0.24);
+                          vec3 smokeCol = mix(smokeShad, smokeLit, clamp(directSun * powder, 0.0, 1.0)) * dayLight;
+                          vec3 fireCol = vec3(1.00, 0.56, 0.14) * (1.2 + aux1 * 0.8);
+                          sampleCol = mix(smokeCol, fireCol, clamp(aux1, 0.0, 1.0));
+                          sampleCol = mix(sampleCol, vec3(0.98, 0.98, 1.00) * dayLight, aux2);
+                      }
+
+                      // Tone-mapping suave filmico para cores naturais sem estourar nem escurecer
+                      sampleCol = (sampleCol * 1.12) / (vec3(1.0) + sampleCol * 0.22);
+
+                      float stepAlpha = 1.0 - exp(-d * ds * sigmaExt);
+                      accumLight += transmittance * stepAlpha * sampleCol;
+                      transmittance *= (1.0 - stepAlpha);
+                      if (transmittance < 0.025) break;
+                  }
+                  tCur += ds;
+              }
+
+              float finalAlpha = 1.0 - transmittance;
+              if (finalAlpha < 0.008) discard;
+              fragColor = vec4(accumLight / max(finalAlpha, 0.001), clamp(finalAlpha, 0.0, 0.97));
+          }
+          """)
+
+          # =====================================================================
+          # SHADER 2: TSUNAMI OCEANICO PBR PIXEL-POR-PIXEL (NORMAL MAP + FRESNEL + SSS + FOAM)
+          # =====================================================================
+          with open(f"{SH}/ocean_tsunami.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "blend": {"func": "add", "srcrgb": "srcalpha", "dstrgb": "1-srcalpha"},
+                  "vertex": "realdisasters:ocean_tsunami",
+                  "fragment": "realdisasters:ocean_tsunami",
+                  "attributes": ["Position", "UV0", "Color"],
+                  "samplers": [{"name": "Sampler0"}],
+                  "uniforms": [
+                      {"name": "ModelViewMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "ProjMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "uEntityMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "uCamLocal", "type": "float", "count": 3, "values": [0.0, 0.0, 0.0]},
+                      {"name": "uSunDir", "type": "float", "count": 3, "values": [0.4, 0.85, 0.3]},
+                      {"name": "uParams", "type": "float", "count": 4, "values": [0.0, 1.0, 1.0, 0.0]},
+                      {"name": "uWaveDir", "type": "float", "count": 4, "values": [0.0, 1.0, -1.0, 0.0]}
+                  ]
+              }, f, indent=2)
+
+          write_text(f"{SH}/ocean_tsunami.vsh", """
+          #version 150
+
+          in vec3 Position;
+          in vec2 UV0;
+          in vec4 Color;
+
+          uniform mat4 ModelViewMat;
+          uniform mat4 ProjMat;
+          uniform mat4 uEntityMat;
+
+          out vec3 vLocalPos;
+          out vec2 vUV;
+          out vec4 vColor;
+
+          void main() {
+              vLocalPos = Position;
+              vUV = UV0;
+              vColor = Color;
+              gl_Position = ProjMat * ModelViewMat * uEntityMat * vec4(Position, 1.0);
+          }
+          """)
+
+          write_text(f"{SH}/ocean_tsunami.fsh", """
+          #version 150
+
+          uniform sampler2D Sampler0;
+          uniform vec3 uCamLocal;
+          uniform vec3 uSunDir;
+          uniform vec4 uParams;   // x=time, y=dayLight, z=lifeEnv
+          uniform vec4 uWaveDir;  // x=fx, y=fz, z=rx, w=rz
+
+          in vec3 vLocalPos;
+          in vec2 vUV;    // x=spanU (-1..1), y=profV (0..1)
+          in vec4 vColor; // rgb=encoded normal, a=edgeFade
+
+          out vec4 fragColor;
+
+          float waveHeight(vec2 uv, float t) {
+              vec4 n1 = texture(Sampler0, uv * vec2(5.0, 4.2) + vec2(0.0, -t * 0.022));
+              vec4 n2 = texture(Sampler0, uv * vec2(11.5, 9.5) + vec2(t * 0.011, -t * 0.036));
+              vec4 n3 = texture(Sampler0, uv * vec2(23.0, 20.0) + vec2(-t * 0.014, -t * 0.052));
+              return n1.r * 0.50 + n2.g * 0.30 + n3.a * 0.20;
+          }
+
+          void main() {
+              float t = uParams.x;
+              float dayLight = uParams.y;
+              float env = uParams.z;
+
+              float spanU = vUV.x;
+              float profV = vUV.y;
+              vec3 baseN = normalize(vColor.rgb * 2.0 - 1.0);
+
+              // Base tangente real ao longo da largura e curva da onda
+              vec3 T_span = normalize(vec3(uWaveDir.z, 0.0, uWaveDir.w));
+              vec3 T_prof = normalize(cross(T_span, baseN));
+
+              // Normal mapping oceanico animado pixel-por-pixel (3 escalas de marolas!)
+              float eps = 0.0045;
+              float hC = waveHeight(vUV, t);
+              float hU = waveHeight(vUV + vec2(eps, 0.0), t);
+              float hV = waveHeight(vUV + vec2(0.0, eps), t);
+              float bumpStrength = 0.42;
+              vec3 N = normalize(baseN + T_span * ((hC - hU) * bumpStrength / eps * 0.02)
+                                       + T_prof * ((hC - hV) * bumpStrength / eps * 0.02));
+
+              vec3 V = normalize(uCamLocal - vLocalPos);
+              if (dot(N, V) < 0.0) N = -N;
+              vec3 L = normalize(uSunDir);
+              vec3 H = normalize(L + V);
+
+              // Fresnel de Schlick real + reflexo luminoso do ceu oceanico!
+              float NdotV = clamp(dot(N, V), 0.0, 1.0);
+              float fresnel = 0.04 + 0.96 * pow(max(1.0 - NdotV, 0.0001), 4.0);
+
+              // Brilho especular duplo do Sol cintilando nas marolas!
+              float NdotH = max(dot(N, H), 0.0);
+              float specSharp = pow(max(NdotH, 0.0001), 96.0) * 2.2;
+              float specBroad = pow(max(NdotH, 0.0001), 16.0) * 0.32;
+              vec3 sunSpec = vec3(1.00, 0.98, 0.92) * (specSharp + specBroad) * dayLight;
+
+              // Cor optica de oceano real: azul-abissal escuro -> verde-petroleo -> turquesa translucido na crista fina!
+              float NdotL = clamp(dot(N, L), 0.0, 1.0);
+              float barrelShadow = mix(0.55, 1.0, smoothstep(0.06, 0.28, profV) + (1.0 - smoothstep(0.0, 0.10, profV)));
+              float sssMask = clamp(1.0 - abs(profV - 0.35) * 4.4, 0.0, 1.0);
+              float backLit = pow(max(clamp(dot(-V, L), 0.0, 1.0), 0.0001), 2.5) * 0.55 + 0.45;
+
+              vec3 deepWater = vec3(0.02, 0.14, 0.21);
+              vec3 midWater = vec3(0.05, 0.29, 0.36);
+              vec3 sssTurquoise = vec3(0.09, 0.66, 0.68);
+              vec3 skyRefl = vec3(0.56, 0.74, 0.86) * dayLight;
+
+              vec3 waterCol = mix(deepWater, midWater, clamp(NdotL * 0.75 + hC * 0.45, 0.0, 1.0));
+              waterCol *= barrelShadow * dayLight;
+              waterCol += sssTurquoise * sssMask * backLit * (0.55 + 0.45 * hC) * dayLight;
+              waterCol = mix(waterCol, skyRefl, fresnel * 0.72) + sunSpec;
+
+              // Renda procedural nitida de espuma branca correndo pela crista, base e costas!
+              vec4 f1 = texture(Sampler0, vec2(spanU * 6.5, profV * 5.2 - t * 0.042));
+              vec4 f2 = texture(Sampler0, vec2(spanU * 14.0, profV * 11.0 - t * 0.065));
+              float lace = smoothstep(0.46, 0.78, f1.g * 0.55 + f2.b * 0.45);
+              float streaks = smoothstep(0.50, 0.84, f1.a * 0.65 + f2.r * 0.35);
+
+              float crestZone = clamp(1.0 - abs(profV - 0.37) * 4.6, 0.0, 1.0);
+              float toeZone = clamp(1.0 - profV * 6.0, 0.0, 1.0);
+              float backZone = smoothstep(0.36, 0.42, profV) * smoothstep(0.92, 0.45, profV);
+
+              float foamAmt = clamp(crestZone * (0.55 + 0.65 * lace)
+                                  + toeZone * (0.45 + 0.65 * lace)
+                                  + backZone * streaks * 0.68, 0.0, 1.0);
+
+              vec3 foamCol = mix(vec3(0.82, 0.91, 0.95), vec3(0.99, 1.00, 1.00), clamp(NdotL * 0.7 + 0.35, 0.0, 1.0)) * (0.85 + 0.15 * dayLight);
+              vec3 finalCol = mix(waterCol, foamCol, foamAmt);
+
+              float tailFade = profV > 0.78 ? (1.0 - profV) / 0.22 : 1.0;
+              float alpha = clamp((0.97 - 0.10 * sssMask + 0.06 * foamAmt) * vColor.a * tailFade * env, 0.0, 0.99);
+              if (alpha < 0.01) discard;
+
+              fragColor = vec4(finalCol, alpha);
+          }
+          """)
+
+          # =====================================================================
+          # SHADER 3: METEORO 3D PBR — NORMAL MAP TRIPLANAR + RADIACAO DE CORPO NEGRO!
+          # =====================================================================
+          with open(f"{SH}/meteor_pbr.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "blend": {"func": "add", "srcrgb": "srcalpha", "dstrgb": "1-srcalpha"},
+                  "vertex": "realdisasters:meteor_pbr",
+                  "fragment": "realdisasters:meteor_pbr",
+                  "attributes": ["Position", "UV0", "Color"],
+                  "samplers": [{"name": "Sampler0"}],
+                  "uniforms": [
+                      {"name": "ModelViewMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "ProjMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "uEntityMat", "type": "matrix4x4", "count": 16, "values": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                      {"name": "uSunLocal", "type": "float", "count": 3, "values": [0.4, 0.85, 0.3]},
+                      {"name": "uVelLocal", "type": "float", "count": 3, "values": [0.0, -1.0, 0.0]},
+                      {"name": "uCamLocal", "type": "float", "count": 3, "values": [0.0, 0.0, 20.0]},
+                      {"name": "uParams", "type": "float", "count": 4, "values": [0.0, 1.0, 0.0, 0.0]}
+                  ]
+              }, f, indent=2)
+
+          write_text(f"{SH}/meteor_pbr.vsh", """
+          #version 150
+
+          in vec3 Position;
+          in vec2 UV0;
+          in vec4 Color;
+
+          uniform mat4 ModelViewMat;
+          uniform mat4 ProjMat;
+          uniform mat4 uEntityMat;
+
+          out vec3 vLocalPos;
+          out vec2 vUV;
+          out vec4 vColor;
+
+          void main() {
+              vLocalPos = Position;
+              vUV = UV0;
+              vColor = Color;
+              gl_Position = ProjMat * ModelViewMat * uEntityMat * vec4(Position, 1.0);
+          }
+          """)
+
+          write_text(f"{SH}/meteor_pbr.fsh", """
+          #version 150
+
+          uniform sampler2D Sampler0;
+          uniform vec3 uSunLocal;
+          uniform vec3 uVelLocal;
+          uniform vec3 uCamLocal;
+          uniform vec4 uParams; // x=time, y=dayLight
+
+          in vec3 vLocalPos;
+          in vec2 vUV;    // x=craterDepth, y=fissureMask
+          in vec4 vColor; // rgb=smooth vertex normal
